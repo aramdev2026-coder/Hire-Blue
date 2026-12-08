@@ -3,10 +3,11 @@
 Aram FTC is a comprehensive platform connecting blue-collar workers with employers through a seamless, automated matching engine.
 
 ## Architecture
-This repository contains a full-stack monorepo:
+This repository contains:
 1. **`backend/`**: Node.js/Express REST API serving as the central nervous system. Uses PostgreSQL (Neon) via Prisma ORM.
-2. **`admin_portal/`**: React/Vite SPA for Super Admins and Sub-Admins to manage candidates, verify employers, and monitor metrics.
-3. **`user_portal/`**: React/Vite SPA for Candidates (mobile-first registration wizard) and Employers (job posting & candidate matching).
+2. **`user_portal/`**: React/Vite SPA for Candidates (mobile-first registration wizard) and Employers (job posting & candidate matching).
+
+The admin portal (Super Admins and Sub-Admins) lives in a separate repository (`aram-admin/adminportal`) and talks to this backend.
 
 ## Features
 - **OTP Authentication**: Passwordless SMS OTP via 2Factor API for candidates.
@@ -26,18 +27,15 @@ npm run seed
 ```
 
 ### 2. Environment Variables
-Create `.env` files in each of the three directories. See `.env.example` in each folder for the required variables.
+Create `.env` files in `backend/` and `user_portal/`. See `.env.example` in each folder for the required variables.
 
 ### 3. Running Locally
-You will need three separate terminal windows:
+You will need two terminal windows:
 ```bash
 # Terminal 1: Backend
 cd backend && npm run dev
 
-# Terminal 2: Admin Portal
-cd admin_portal && npm run dev
-
-# Terminal 3: User Portal
+# Terminal 2: User Portal
 cd user_portal && npm run dev
 ```
 

@@ -106,7 +106,7 @@ export async function assignCandidates(prisma, { candidateIds, subAdminId, subAd
 export function buildCandidateFilters(query) {
   const filters = {};
   // Query values must be single strings (?status=a&status=b would arrive as an array)
-  for (const key of ['status', 'source', 'district', 'role', 'search', 'minAge', 'maxAge']) {
+  for (const key of ['status', 'source', 'district', 'role', 'search', 'minAge', 'maxAge', 'page', 'pageSize']) {
     optionalString(query[key], key, 200);
   }
 
@@ -136,19 +136,54 @@ export function buildCandidateFilters(query) {
   return filters;
 }
 
+/**
+ * Database-side equivalent of the old in-memory search:
+ * name (case-insensitive contains), primary phone (contains), or candidate ID.
+ * IDs match exactly (also accepts the "HB-1001" format shown to employers) rather than
+ * by substring, so "10" no longer matches every ID containing "10".
+ */
+export function buildCandidateSearch(search) {
+  const q = typeof search === 'string' ? search.trim() : '';
+  if (!q) return {};
+  const or = [
+    { fullName: { contains: q, mode: 'insensitive' } },
+    { phoneNumber1: { contains: q } },
+  ];
+  const idMatch = q.match(/^(?:HB-?)?(\d{1,9})$/i);
+  if (idMatch) or.push({ id: parseInt(idMatch[1], 10) });
+  return { OR: or };
+}
+
+/** Parses ?page=&pageSize= (1-based). Defaults keep responses bounded. */
+export function parsePagination(query, { defaultPageSize = 100, maxPageSize = 500 } = {}) {
+  const page = parseIntInRange(query.page, { min: 1, max: 100000, fallback: 1, label: 'page' });
+  const pageSize = parseIntInRange(query.pageSize, { min: 1, max: maxPageSize, fallback: defaultPageSize, label: 'pageSize' });
+  return { page, pageSize, skip: (page - 1) * pageSize, take: pageSize };
+}
+
+export function paginationMeta({ page, pageSize }, total) {
+  return { page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)), hasMore: page * pageSize < total };
+}
+
 export async function findDuplicatePhones(prisma) {
+  // Find repeated numbers in the database instead of loading every candidate.
+  // (phoneNumber1 is @unique in the schema, so this normally returns an empty list.)
+  const dupes = await prisma.candidate.groupBy({
+    by: ['phoneNumber1'],
+    _count: { id: true },
+    having: { phoneNumber1: { _count: { gt: 1 } } },
+  });
+  if (dupes.length === 0) return [];
+
   const candidates = await prisma.candidate.findMany({
+    where: { phoneNumber1: { in: dupes.map((d) => d.phoneNumber1) } },
     select: { id: true, phoneNumber1: true, fullName: true, status: true, createdAt: true },
     orderBy: { createdAt: 'asc' },
   });
 
   const byPhone = {};
   for (const c of candidates) {
-    if (!byPhone[c.phoneNumber1]) byPhone[c.phoneNumber1] = [];
-    byPhone[c.phoneNumber1].push(c);
+    (byPhone[c.phoneNumber1] ||= []).push(c);
   }
-
-  return Object.entries(byPhone)
-    .filter(([, group]) => group.length > 1)
-    .map(([phone, group]) => ({ phoneNumber1: phone, candidates: group }));
+  return Object.entries(byPhone).map(([phone, group]) => ({ phoneNumber1: phone, candidates: group }));
 }

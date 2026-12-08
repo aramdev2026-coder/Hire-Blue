@@ -16,9 +16,12 @@ import {
   assignCandidates,
   buildCandidateFilters,
   findDuplicatePhones,
+  buildCandidateSearch,
+  parsePagination,
+  paginationMeta,
 } from '../services/candidateService.js';
 import { createFullCandidate } from '../services/createCandidate.js';
-import { CANDIDATE_DEEP_INCLUDE } from '../utils/queries.js';
+import { CANDIDATE_DEEP_INCLUDE, countGroupedBy } from '../utils/queries.js';
 import { sendWelcomeEmployerEmail } from '../services/emailService.js';
 
 export default function createAdminRoutes(prisma) {
@@ -164,44 +167,42 @@ export default function createAdminRoutes(prisma) {
 
   router.get('/candidates', async (req, res) => {
     try {
-      const filters = buildCandidateFilters(req.query);
-      let candidates = await prisma.candidate.findMany({
-        where: filters,
-        include: {
-          ...CANDIDATE_DEEP_INCLUDE,
-          createdBy: { select: { id: true, name: true, role: true } },
-          assignedTo: { select: { id: true, name: true } },
-          shortlistedJob: { include: { employer: { select: { id: true, companyName: true } } } },
-        },
-        orderBy: { createdAt: 'desc' },
-      });
+      // Filtering, search and paging all happen in the database (previously every
+      // candidate with all relations was loaded into memory and filtered in JS).
+      const search = buildCandidateSearch(req.query.search);
+      const where = { AND: [buildCandidateFilters(req.query), search] };
+      const paging = parsePagination(req.query);
 
-      const { search } = req.query;
-      if (search) {
-        const q = search.toLowerCase();
-        candidates = candidates.filter((c) =>
-          c.fullName?.toLowerCase().includes(q) ||
-          c.phoneNumber1?.includes(search) ||
-          String(c.id).includes(search),
-        );
-      }
+      // Status counts use the same district/role/age/search filters, ignoring the status filter
+      const countWhere = { AND: [buildCandidateFilters({ ...req.query, status: undefined }), search] };
 
-      // Calculate status counts on matching district/role/search (ignoring status filter)
-      const countFilters = buildCandidateFilters({ ...req.query, status: undefined });
-      const countsRaw = await prisma.candidate.groupBy({
-        by: ['status'],
-        _count: { id: true },
-        where: countFilters,
-      });
+      const [candidates, total, countsRaw, adminMap] = await Promise.all([
+        prisma.candidate.findMany({
+          where,
+          include: {
+            ...CANDIDATE_DEEP_INCLUDE,
+            createdBy: { select: { id: true, name: true, role: true } },
+            assignedTo: { select: { id: true, name: true } },
+            shortlistedJob: { include: { employer: { select: { id: true, companyName: true } } } },
+          },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          skip: paging.skip,
+          take: paging.take,
+        }),
+        prisma.candidate.count({ where }),
+        prisma.candidate.groupBy({ by: ['status'], _count: { id: true }, where: countWhere }),
+        getAdminMap(),
+      ]);
+
       const statusCounts = Object.fromEntries(
         countsRaw.map(item => [item.status, item._count.id])
       );
 
-      const adminMap = await getAdminMap();
       res.json({
         success: true,
         candidates: candidates.map((c) => enrichCandidateWithSourceLabel(c, adminMap)),
         statusCounts,
+        pagination: paginationMeta(paging, total),
       });
     } catch (err) {
       sendRouteError(res, err, 'Failed to fetch candidates', 'Fetch candidates:');
@@ -347,16 +348,19 @@ export default function createAdminRoutes(prisma) {
         orderBy: { name: 'asc' },
       });
 
-      const enriched = await Promise.all(
-        subAdmins.map(async (sa) => {
-          const [assignedCount, addedCount, placedCount] = await Promise.all([
-            prisma.candidate.count({ where: { assignedToId: sa.id, status: { notIn: ['PLACED', 'INACTIVE', 'BLACKLISTED', 'PENDING_WIZARD'] } } }),
-            prisma.candidate.count({ where: { createdById: sa.id, status: { not: 'PENDING_WIZARD' } } }),
-            prisma.candidate.count({ where: { createdById: sa.id, status: 'PLACED' } }),
-          ]);
-          return { ...sa, assignedCount, addedCount, placedCount };
-        }),
-      );
+      // Three grouped queries total, instead of three counts per sub-admin
+      const ids = subAdmins.map((sa) => sa.id);
+      const [assigned, added, placed] = await Promise.all([
+        countGroupedBy(prisma.candidate, 'assignedToId', { assignedToId: { in: ids }, status: { notIn: ['PLACED', 'INACTIVE', 'BLACKLISTED', 'PENDING_WIZARD'] } }),
+        countGroupedBy(prisma.candidate, 'createdById', { createdById: { in: ids }, status: { not: 'PENDING_WIZARD' } }),
+        countGroupedBy(prisma.candidate, 'createdById', { createdById: { in: ids }, status: 'PLACED' }),
+      ]);
+      const enriched = subAdmins.map((sa) => ({
+        ...sa,
+        assignedCount: assigned.get(sa.id) || 0,
+        addedCount: added.get(sa.id) || 0,
+        placedCount: placed.get(sa.id) || 0,
+      }));
 
       res.json({ success: true, subAdmins: enriched });
     } catch (err) {
@@ -405,32 +409,44 @@ export default function createAdminRoutes(prisma) {
     }
   });
 
+  // Matches are capped per request; the response's totalMatches carries the full count.
+  const MATCH_LIMIT = 200;
+  const findMatches = async (where) => {
+    const [matches, totalMatches] = await Promise.all([
+      prisma.candidate.findMany({
+        where,
+        include: { experience: true },
+        orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+        take: MATCH_LIMIT,
+      }),
+      prisma.candidate.count({ where }),
+    ]);
+    return { matches, totalMatches, limit: MATCH_LIMIT };
+  };
+
   router.get('/jobs/:id/matches', async (req, res) => {
     try {
       if (req.params.id === 'all') {
         const jobs = await prisma.jobRequirement.findMany({
-          include: { employer: { select: { companyName: true } } },
+          select: { roleTitle: true, location: true },
         });
         const roles = [...new Set(jobs.map(j => j.roleTitle).filter(Boolean))];
         const locations = [...new Set(jobs.flatMap(j => j.location || []).filter(Boolean))];
 
-        const candidates = await prisma.candidate.findMany({
-          where: {
-            status: { in: ['PENDING_ADMIN_CALL', 'VERIFIED', 'NEW'] },
-            jobRoles: { hasSome: roles },
-            OR: [
-              { preferredDistricts: { hasSome: locations } },
-              { preferredDistricts: { has: 'All Locations' } },
-              { preferredDistricts: { isEmpty: true } },
-            ],
-          },
-          include: { experience: true },
+        const result = await findMatches({
+          status: { in: ['PENDING_ADMIN_CALL', 'VERIFIED', 'NEW'] },
+          jobRoles: { hasSome: roles },
+          OR: [
+            { preferredDistricts: { hasSome: locations } },
+            { preferredDistricts: { has: 'All Locations' } },
+            { preferredDistricts: { isEmpty: true } },
+          ],
         });
 
         return res.json({
           success: true,
           job: { id: 'all', roleTitle: 'All Roles', employer: { companyName: 'All Companies' } },
-          matches: candidates
+          ...result,
         });
       }
 
@@ -446,24 +462,21 @@ export default function createAdminRoutes(prisma) {
       const maxDob = new Date(today.getFullYear() - minAgeVal, today.getMonth(), today.getDate());
       const minDob = new Date(today.getFullYear() - maxAgeVal - 1, today.getMonth(), today.getDate() + 1);
 
-      const candidates = await prisma.candidate.findMany({
-        where: {
-          status: { in: ['PENDING_ADMIN_CALL', 'VERIFIED', 'NEW'] },
-          jobRoles: { hasSome: [job.roleTitle] },
-          dob: {
-            gte: minDob,
-            lte: maxDob
-          },
-          OR: [
-            { preferredDistricts: { hasSome: job.location?.length ? job.location : [] } },
-            { preferredDistricts: { has: 'All Locations' } },
-            { preferredDistricts: { isEmpty: true } },
-          ],
+      const result = await findMatches({
+        status: { in: ['PENDING_ADMIN_CALL', 'VERIFIED', 'NEW'] },
+        jobRoles: { hasSome: [job.roleTitle] },
+        dob: {
+          gte: minDob,
+          lte: maxDob
         },
-        include: { experience: true },
+        OR: [
+          { preferredDistricts: { hasSome: job.location?.length ? job.location : [] } },
+          { preferredDistricts: { has: 'All Locations' } },
+          { preferredDistricts: { isEmpty: true } },
+        ],
       });
 
-      res.json({ success: true, job, matches: candidates });
+      res.json({ success: true, job, ...result });
     } catch (err) {
       sendRouteError(res, err, 'Failed to fetch matches', 'Fetch job matches:');
     }
@@ -485,16 +498,11 @@ export default function createAdminRoutes(prisma) {
         }),
       ]);
 
-      const emptyQueues = [];
-      for (const sa of subAdmins) {
-        const count = await prisma.candidate.count({
-          where: {
-            assignedToId: sa.id,
-            status: { notIn: ['PLACED', 'INACTIVE', 'BLACKLISTED'] },
-          },
-        });
-        if (count === 0) emptyQueues.push(sa);
-      }
+      const queueSizes = await countGroupedBy(prisma.candidate, 'assignedToId', {
+        assignedToId: { in: subAdmins.map((sa) => sa.id) },
+        status: { notIn: ['PLACED', 'INACTIVE', 'BLACKLISTED'] },
+      });
+      const emptyQueues = subAdmins.filter((sa) => !queueSizes.get(sa.id));
 
       res.json({
         success: true,

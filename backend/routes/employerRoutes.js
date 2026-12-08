@@ -143,6 +143,8 @@ export default function createEmployerRoutes(prisma) {
   // ─────────────────────────────────────────────────────────────────
   // BLIND SELECTION AUTOMATED MATCHING ENGINE
   // ─────────────────────────────────────────────────────────────────
+  const EMPLOYER_MATCH_LIMIT = 50;
+
   router.get('/orders/:employerId', ...employerAuth, enforceEmployerOwnership, asyncHandler(async (req, res) => {
     const jobs = await prisma.jobRequirement.findMany({
       where: { employerId: req.employer.id, isActive: true },
@@ -150,25 +152,32 @@ export default function createEmployerRoutes(prisma) {
     });
 
     const enrichedJobs = await Promise.all(jobs.map(async (job) => {
-      const matches = await prisma.candidate.findMany({
-        where: {
-          status: { not: 'PENDING_WIZARD' },
-          jobRoles: { has: job.roleTitle },
-          OR: [
-            { preferredDistricts: { hasSome: (job.location || []).length > 0 ? job.location : [] } },
-            { preferredDistricts: { has: 'All Locations' } },
-            { preferredDistricts: { isEmpty: true } }
-          ]
-        },
-        // Blind matching: only load the non-identifying fields employers are allowed to see
-        select: {
-          id: true,
-          presentDistrict: true,
-          sex: true,
-          education: { select: { course: true } },
-          experience: { select: { fromYear: true, toYear: true } },
-        }
-      });
+      const matchWhere = {
+        status: { not: 'PENDING_WIZARD' },
+        jobRoles: { has: job.roleTitle },
+        OR: [
+          { preferredDistricts: { hasSome: (job.location || []).length > 0 ? job.location : [] } },
+          { preferredDistricts: { has: 'All Locations' } },
+          { preferredDistricts: { isEmpty: true } }
+        ]
+      };
+      // Each job shows at most EMPLOYER_MATCH_LIMIT profiles; matchCount is the full total
+      const [matches, matchCount] = await Promise.all([
+        prisma.candidate.findMany({
+          where: matchWhere,
+          // Blind matching: only load the non-identifying fields employers are allowed to see
+          select: {
+            id: true,
+            presentDistrict: true,
+            sex: true,
+            education: { select: { course: true } },
+            experience: { select: { fromYear: true, toYear: true } },
+          },
+          orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+          take: EMPLOYER_MATCH_LIMIT,
+        }),
+        prisma.candidate.count({ where: matchWhere }),
+      ]);
 
       const anonymizedMatches = matches.map(c => {
         let totalExp = 0;
@@ -188,7 +197,7 @@ export default function createEmployerRoutes(prisma) {
         };
       });
 
-      return { ...job, matchedCandidates: anonymizedMatches };
+      return { ...job, matchedCandidates: anonymizedMatches, matchCount };
     }));
 
     res.status(200).json({ success: true, jobs: enrichedJobs });

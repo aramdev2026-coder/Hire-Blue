@@ -5,6 +5,7 @@ import { hashPassword } from '../utils/password.js';
 import { serializeAdminUser } from '../utils/serializers.js';
 import { validateAdminAccountInput, normalizePhone, isValidEmail, isValidPhone, isValidDistrict, parseIntInRange } from '../utils/validation.js';
 import { getSmtpStatus } from '../services/emailService.js';
+import { countGroupedBy } from '../utils/queries.js';
 
 export default function createSuperAdminRoutes(prisma) {
   const router = express.Router();
@@ -26,15 +27,16 @@ export default function createSuperAdminRoutes(prisma) {
         orderBy: { name: 'asc' },
       });
 
-      const enriched = await Promise.all(
-        admins.map(async (a) => {
-          const [approvals, subAdminCount] = await Promise.all([
-            prisma.employer.count({ where: { approvedById: a.id } }),
-            prisma.admin.count({ where: { createdById: a.id, role: 'SUB_ADMIN' } }),
-          ]);
-          return { ...a, employerApprovals: approvals, subAdminsManaged: subAdminCount };
-        }),
-      );
+      const ids = admins.map((a) => a.id);
+      const [approvals, managed] = await Promise.all([
+        countGroupedBy(prisma.employer, 'approvedById', { approvedById: { in: ids } }),
+        countGroupedBy(prisma.admin, 'createdById', { createdById: { in: ids }, role: 'SUB_ADMIN' }),
+      ]);
+      const enriched = admins.map((a) => ({
+        ...a,
+        employerApprovals: approvals.get(a.id) || 0,
+        subAdminsManaged: managed.get(a.id) || 0,
+      }));
 
       res.json({ success: true, admins: enriched });
     } catch (err) {
@@ -260,19 +262,16 @@ export default function createSuperAdminRoutes(prisma) {
 
   router.get('/analytics/district-demand', async (req, res) => {
     try {
-      const candidates = await prisma.candidate.findMany({
-        select: { presentDistrict: true },
-        where: { presentDistrict: { not: null } },
-      });
-      const jobs = await prisma.jobRequirement.findMany({
-        where: { isActive: true },
-        select: { location: true },
-      });
+      // Supply is counted in the database rather than loading every candidate row
+      const [supplyMap, jobs] = await Promise.all([
+        countGroupedBy(prisma.candidate, 'presentDistrict', { presentDistrict: { not: null } }),
+        prisma.jobRequirement.findMany({
+          where: { isActive: true },
+          select: { location: true },
+        }),
+      ]);
 
-      const supply = {};
-      for (const c of candidates) {
-        supply[c.presentDistrict] = (supply[c.presentDistrict] || 0) + 1;
-      }
+      const supply = Object.fromEntries(supplyMap);
       const demand = {};
       for (const j of jobs) {
         for (const loc of j.location || []) {
@@ -297,15 +296,17 @@ export default function createSuperAdminRoutes(prisma) {
         select: { id: true, name: true },
       });
 
-      const leaderboard = await Promise.all(
-        subAdmins.map(async (sa) => {
-          const [verified, placed] = await Promise.all([
-            prisma.candidate.count({ where: { createdById: sa.id, status: 'VERIFIED' } }),
-            prisma.candidate.count({ where: { createdById: sa.id, status: 'PLACED' } }),
-          ]);
-          return { id: sa.id, name: sa.name, verified, placed };
-        }),
-      );
+      const ids = subAdmins.map((sa) => sa.id);
+      const [verified, placed] = await Promise.all([
+        countGroupedBy(prisma.candidate, 'createdById', { createdById: { in: ids }, status: 'VERIFIED' }),
+        countGroupedBy(prisma.candidate, 'createdById', { createdById: { in: ids }, status: 'PLACED' }),
+      ]);
+      const leaderboard = subAdmins.map((sa) => ({
+        id: sa.id,
+        name: sa.name,
+        verified: verified.get(sa.id) || 0,
+        placed: placed.get(sa.id) || 0,
+      }));
 
       leaderboard.sort((a, b) => b.placed - a.placed || b.verified - a.verified);
       res.json({ success: true, leaderboard });

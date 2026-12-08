@@ -387,7 +387,7 @@ export default function EmployerDashboard({ backendUrl, employerId, companyName,
   };
 
   const totalRequisitions = orders.length;
-  const totalMatches = orders.reduce((sum, o) => sum + (o.matchedCandidates?.length || 0), 0);
+  const totalMatches = orders.reduce((sum, o) => sum + (o.matchCount ?? o.matchedCandidates?.length ?? 0), 0);
 
   return (
     <div className="emp-layout">
@@ -1599,7 +1599,7 @@ export default function EmployerDashboard({ backendUrl, employerId, companyName,
 
                       <div className="emp-card-body" style={{ background: '#fafbfc' }}>
                         <div className="candidate-kpi-sub">
-                          Algorithmic Sourced Candidates ({order.matchedCandidates?.length || 0})
+                          Algorithmic Sourced Candidates ({order.matchCount ?? order.matchedCandidates?.length ?? 0})
                         </div>
                         
                         {order.matchedCandidates?.length === 0 ? (

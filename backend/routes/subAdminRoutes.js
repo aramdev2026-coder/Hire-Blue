@@ -2,7 +2,9 @@ import express from 'express';
 import { sendRouteError } from '../utils/httpErrors.js';
 import { authenticateAdmin, requireActiveAdmin, requireRole } from '../middleware/auth.js';
 import { serializeCandidateForSubAdmin } from '../utils/serializers.js';
-import { updateCandidateStatus, SUB_ADMIN_FORBIDDEN } from '../services/candidateService.js';
+import {
+  updateCandidateStatus, SUB_ADMIN_FORBIDDEN, buildCandidateSearch, parsePagination, paginationMeta,
+} from '../services/candidateService.js';
 import { createFullCandidate } from '../services/createCandidate.js';
 import {
   validateCandidateInput, normalizePhone, sanitizeString, buildExperienceRows, buildCourseRows,
@@ -15,8 +17,8 @@ export default function createSubAdminRoutes(prisma) {
 
   router.get('/candidates', async (req, res) => {
     try {
-      const { status, search, minAge, maxAge } = req.query;
-      for (const [key, value] of Object.entries({ status, search, minAge, maxAge })) {
+      const { status, search, minAge, maxAge, page, pageSize } = req.query;
+      for (const [key, value] of Object.entries({ status, search, minAge, maxAge, page, pageSize })) {
         optionalString(value, key, 200);
       }
       const filters = { assignedToId: req.admin.id };
@@ -36,28 +38,28 @@ export default function createSubAdminRoutes(prisma) {
         filters.dob = { gte: minDob, lte: maxDob };
       }
 
-      let candidates = await prisma.candidate.findMany({
-        where: filters,
-        include: { education: true, technical: true, experience: true },
-        orderBy: { updatedAt: 'desc' },
-      });
+      // Search and paging happen in the database instead of in memory
+      const searchWhere = buildCandidateSearch(search);
+      const where = { AND: [filters, searchWhere] };
+      const paging = parsePagination(req.query);
 
-      if (search) {
-        const q = search.toLowerCase();
-        candidates = candidates.filter((c) =>
-          c.fullName?.toLowerCase().includes(q) ||
-          c.phoneNumber1?.includes(search) ||
-          String(c.id).includes(search),
-        );
-      }
+      const [candidates, total, countsRaw] = await Promise.all([
+        prisma.candidate.findMany({
+          where,
+          include: { education: true, technical: true, experience: true },
+          orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+          skip: paging.skip,
+          take: paging.take,
+        }),
+        prisma.candidate.count({ where }),
+        // Status counts on the sub-admin queue (ignores the status filter)
+        prisma.candidate.groupBy({
+          by: ['status'],
+          _count: { id: true },
+          where: { assignedToId: req.admin.id },
+        }),
+      ]);
 
-      // Calculate status counts on sub-admin queue (excluding status filter)
-      const countFilters = { assignedToId: req.admin.id };
-      const countsRaw = await prisma.candidate.groupBy({
-        by: ['status'],
-        _count: { id: true },
-        where: countFilters,
-      });
       const statusCounts = Object.fromEntries(
         countsRaw.map(item => [item.status, item._count.id])
       );
@@ -66,6 +68,7 @@ export default function createSubAdminRoutes(prisma) {
         success: true,
         candidates: candidates.map(serializeCandidateForSubAdmin),
         statusCounts,
+        pagination: paginationMeta(paging, total),
       });
     } catch (err) {
       sendRouteError(res, err, 'Failed to fetch candidates', 'Sub-admin fetch candidates:');
