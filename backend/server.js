@@ -55,6 +55,7 @@ const devOrigins = [
   'http://localhost:5173',
   'http://localhost:3000',
   'http://localhost:5174',
+  'http://localhost:5175',
 ];
 
 let allowedOrigins = env.NODE_ENV === 'production'
@@ -74,16 +75,22 @@ app.use(cors({
       return callback(null, true);
     }
 
-    if (allowedOrigins.includes(origin)) {
+    const cleanOrigin = origin.trim().replace(/\/+$/, '');
+    const isAramSubdomain = cleanOrigin.startsWith('https://') && cleanOrigin.endsWith('.aramftc.com');
+    const isAllowed = allowedOrigins.includes(cleanOrigin) || isAramSubdomain;
+
+    if (isAllowed) {
       return callback(null, true);
     }
 
+    logger.warn(`⚠️ [CORS BLOCKED] Request from origin: ${origin}`);
     // 403 (not 500): a disallowed origin is a client problem, not a server failure
     return callback(Object.assign(new Error('Origin not allowed by CORS'), { statusCode: 403, isOperational: true }));
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'x-client-platform', 'x-app-version', 'Accept', 'X-Requested-With'],
+  optionsSuccessStatus: 200,
 }));
 
 // Body parser with payload limit

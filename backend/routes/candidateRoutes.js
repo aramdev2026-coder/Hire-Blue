@@ -223,7 +223,7 @@ export default function createCandidateRoutes(prisma) {
     const p = req.body.updatedPayload && typeof req.body.updatedPayload === 'object' ? req.body.updatedPayload : {};
     const effectiveId = candidateId || req.candidate.id;
 
-    if (parseInt(effectiveId, 10) !== req.candidate.id) {
+    if (parseInt(effectiveId, 10) !== parseInt(req.candidate.id, 10)) {
       throw new AppError('You can only update your own profile', 403);
     }
 

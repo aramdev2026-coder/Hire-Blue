@@ -350,7 +350,9 @@ export function buildExperienceRows(candidateId, items) {
     .map((item) => ({
       candidateId,
       institution: sanitizeString(String(item.institution), MAX_LENGTHS.institution) || '',
-      role: item.role ? (sanitizeString(String(item.role), MAX_LENGTHS.roleTitle) || null) : null,
+      role: (item.role || item.designation)
+        ? (sanitizeString(String(item.role || item.designation), MAX_LENGTHS.roleTitle) || null)
+        : null,
       fromYear: sanitizeString(String(item.fromYear || ''), 10) || '',
       toYear: sanitizeString(String(item.toYear || ''), 10) || '',
     }));
