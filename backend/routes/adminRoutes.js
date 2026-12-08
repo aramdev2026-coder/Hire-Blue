@@ -1,9 +1,15 @@
 import express from 'express';
-import { authenticateAdmin, requireRole } from '../middleware/auth.js';
+import { sendRouteError } from '../utils/httpErrors.js';
+import { authenticateAdmin, requireActiveAdmin, requireRole } from '../middleware/auth.js';
 import {
   enrichCandidateWithSourceLabel,
+  serializeEmployer,
+  EMPLOYER_PUBLIC_SELECT,
 } from '../utils/serializers.js';
-import { sanitizeString, validateCandidateInput, normalizePhone } from '../utils/validation.js';
+import {
+  sanitizeString, validateCandidateInput, normalizePhone, buildExperienceRows, buildCourseRows, buildJobData,
+  MAX_LENGTHS, EMPLOYER_STATUSES, requireOneOf, optionalString, isValidEmail, parseOptionalDate,
+} from '../utils/validation.js';
 import { hashPassword } from '../utils/password.js';
 import {
   updateCandidateStatus,
@@ -17,7 +23,7 @@ import { sendWelcomeEmployerEmail } from '../services/emailService.js';
 
 export default function createAdminRoutes(prisma) {
   const router = express.Router();
-  router.use(authenticateAdmin, requireRole(['ADMIN', 'SUPER_ADMIN']));
+  router.use(authenticateAdmin, requireActiveAdmin(prisma), requireRole(['ADMIN', 'SUPER_ADMIN']));
 
   async function getAdminMap() {
     const admins = await prisma.admin.findMany({ select: { id: true, name: true, role: true } });
@@ -27,22 +33,24 @@ export default function createAdminRoutes(prisma) {
   router.get('/employers', async (req, res) => {
     try {
       const { status } = req.query;
-      const filters = status ? { status } : {};
+      const filters = status ? { status: requireOneOf(status, EMPLOYER_STATUSES, 'status filter') } : {};
       const employers = await prisma.employer.findMany({
         where: filters,
         include: { jobs: true, approvedBy: { select: { id: true, name: true } } },
         orderBy: { createdAt: 'desc' },
       });
-      res.json({ success: true, employers });
+      res.json({ success: true, employers: employers.map(serializeEmployer) });
     } catch (err) {
-      console.error('Fetch employers:', err.message);
-      res.status(500).json({ error: 'Failed to fetch employers' });
+      sendRouteError(res, err, 'Failed to fetch employers', 'Fetch employers:');
     }
   });
 
   router.post('/employers', async (req, res) => {
     try {
       const { companyName, phoneNumber, email, password, status = 'ACTIVE' } = req.body;
+      optionalString(companyName, 'Company Name', 200);
+      optionalString(phoneNumber, 'Phone Number', 20);
+      optionalString(email, 'Email', MAX_LENGTHS.email);
 
       if (!companyName?.trim()) {
         return res.status(400).json({ error: 'Company Name is required' });
@@ -50,10 +58,23 @@ export default function createAdminRoutes(prisma) {
       if (!phoneNumber?.trim()) {
         return res.status(400).json({ error: 'Phone Number is required' });
       }
+      if (email?.trim() && !isValidEmail(email)) {
+        return res.status(400).json({ error: 'Invalid email address' });
+      }
 
       const normalizedPhone = String(phoneNumber).replace(/\D/g, '').slice(-10);
       if (normalizedPhone.length !== 10) {
         return res.status(400).json({ error: 'Phone number must be a valid 10-digit number' });
+      }
+
+      // No default password: every employer account must get its own initial password
+      const pwd = typeof password === 'string' ? password.trim() : '';
+      if (pwd.length < 8 || pwd.length > MAX_LENGTHS.password) {
+        return res.status(400).json({ error: `Initial password must be 8-${MAX_LENGTHS.password} characters` });
+      }
+
+      if (!EMPLOYER_STATUSES.includes(status)) {
+        return res.status(400).json({ error: 'Invalid status' });
       }
 
       // Generate a unique placeholder email if optional email is not specified
@@ -69,7 +90,6 @@ export default function createAdminRoutes(prisma) {
         return res.status(409).json({ error: 'Email or Phone Number is already registered.' });
       }
 
-      const pwd = password?.trim() || 'Aram@12345';
       const hashedPassword = await hashPassword(pwd);
 
       const created = await prisma.employer.create({
@@ -78,7 +98,7 @@ export default function createAdminRoutes(prisma) {
           email: normalizedEmail,
           phoneNumber: normalizedPhone,
           password: hashedPassword,
-          status: status || 'ACTIVE',
+          status,
           approvedById: status === 'ACTIVE' ? req.admin.id : null,
           approvedAt: status === 'ACTIVE' ? new Date() : null,
         }
@@ -90,18 +110,16 @@ export default function createAdminRoutes(prisma) {
         });
       }
 
-      res.status(201).json({ success: true, employer: created });
+      res.status(201).json({ success: true, employer: serializeEmployer(created) });
     } catch (err) {
-      console.error('Create employer:', err.message);
-      res.status(500).json({ error: 'Failed to create employer account: ' + err.message });
+      sendRouteError(res, err, 'Failed to create employer account', 'Create employer:');
     }
   });
 
   router.put('/employers/:id/status', async (req, res) => {
     const { id } = req.params;
     const { status } = req.body;
-    const allowed = ['PENDING_VERIFICATION', 'ACTIVE', 'REJECTED', 'SUSPENDED'];
-    if (!allowed.includes(status)) {
+    if (!EMPLOYER_STATUSES.includes(status)) {
       return res.status(400).json({ error: 'Invalid status' });
     }
     try {
@@ -111,49 +129,9 @@ export default function createAdminRoutes(prisma) {
         data.approvedAt = new Date();
       }
       const employer = await prisma.employer.update({ where: { id }, data });
-      res.json({ success: true, employer });
+      res.json({ success: true, employer: serializeEmployer(employer) });
     } catch (err) {
-      console.error('Update employer:', err.message);
-      res.status(500).json({ error: 'Failed to update employer' });
-    }
-  });
-
-  router.post('/employers', async (req, res) => {
-    const { companyName, phoneNumber, email, password } = req.body;
-
-    if (!companyName || !phoneNumber || !password) {
-      return res.status(400).json({ error: 'Company Name, Phone Number, and Password are required.' });
-    }
-
-    const normalizedPhone = String(phoneNumber).replace(/\D/g, '').slice(-10);
-    const normalizedEmail = email ? email.trim().toLowerCase() : `employer_${normalizedPhone}@temp.aramftc.com`;
-
-    try {
-      const existing = await prisma.employer.findFirst({
-        where: { OR: [{ email: normalizedEmail }, { phoneNumber: normalizedPhone }] }
-      });
-      if (existing) {
-        return res.status(400).json({ error: 'An employer with this email or phone already exists.' });
-      }
-
-      const hashedPassword = await hashPassword(password);
-
-      const employer = await prisma.employer.create({
-        data: {
-          companyName: sanitizeString(companyName, 200),
-          email: normalizedEmail,
-          phoneNumber: normalizedPhone,
-          password: hashedPassword,
-          status: 'ACTIVE',
-          approvedById: req.admin.id,
-          approvedAt: new Date(),
-        }
-      });
-
-      res.status(201).json({ success: true, employer });
-    } catch (err) {
-      console.error('Admin create employer:', err.message);
-      res.status(500).json({ error: 'Failed to create employer' });
+      sendRouteError(res, err, 'Failed to update employer', 'Update employer:');
     }
   });
 
@@ -164,27 +142,23 @@ export default function createAdminRoutes(prisma) {
     if (!Array.isArray(jobs) || jobs.length === 0) {
       return res.status(400).json({ error: 'At least one job is required.' });
     }
+    if (jobs.length > 50) {
+      return res.status(400).json({ error: 'Maximum 50 jobs per request.' });
+    }
 
     try {
-      const employer = await prisma.employer.findUnique({ where: { id } });
-      if (!employer) return res.status(404).json({ error: 'Employer not found' });
-
       const jobData = jobs.map(job => ({
         employerId: id,
-        roleTitle: sanitizeString(job.roleTitle, 100),
-        salaryRange: sanitizeString(job.salaryRange, 100),
-        location: Array.isArray(job.location) ? job.location.map(l => sanitizeString(l, 50)) : (job.location ? [sanitizeString(job.location, 50)] : []),
-        maritalStatus: sanitizeString(job.maritalStatus, 50) || 'No Preference',
-        educationLevel: sanitizeString(job.educationLevel, 100),
-        expRequired: typeof job.expRequired === 'number' ? job.expRequired : (parseInt(job.expRequired, 10) || 0),
-        vacanciesCount: typeof job.vacanciesCount === 'number' ? job.vacanciesCount : (parseInt(job.vacanciesCount, 10) || 1),
+        ...buildJobData({ maritalStatus: 'No Preference', ...job }),
       }));
+
+      const employer = await prisma.employer.findUnique({ where: { id } });
+      if (!employer) return res.status(404).json({ error: 'Employer not found' });
 
       await prisma.jobRequirement.createMany({ data: jobData });
       res.status(201).json({ success: true, message: 'Jobs added successfully' });
     } catch (err) {
-      console.error('Admin create employer jobs:', err.message);
-      res.status(500).json({ error: 'Failed to create job requirements' });
+      sendRouteError(res, err, 'Failed to create job requirements', 'Admin create employer jobs:');
     }
   });
 
@@ -230,8 +204,7 @@ export default function createAdminRoutes(prisma) {
         statusCounts,
       });
     } catch (err) {
-      console.error('Fetch candidates:', err.message);
-      res.status(500).json({ error: 'Failed to fetch candidates' });
+      sendRouteError(res, err, 'Failed to fetch candidates', 'Fetch candidates:');
     }
   });
 
@@ -240,8 +213,7 @@ export default function createAdminRoutes(prisma) {
       const duplicates = await findDuplicatePhones(prisma);
       res.json({ success: true, duplicates });
     } catch (err) {
-      console.error('Duplicate detection:', err.message);
-      res.status(500).json({ error: 'Failed to detect duplicates' });
+      sendRouteError(res, err, 'Failed to detect duplicates', 'Duplicate detection:');
     }
   });
 
@@ -263,9 +235,7 @@ export default function createAdminRoutes(prisma) {
       });
       res.json({ success: true, ...result });
     } catch (err) {
-      const code = err.statusCode || 500;
-      if (code >= 500) console.error('Assign candidates:', err.message);
-      res.status(code).json({ error: err.message || 'Failed to assign candidates' });
+      sendRouteError(res, err, 'Failed to assign candidates', 'Assign candidates:');
     }
   });
 
@@ -280,15 +250,14 @@ export default function createAdminRoutes(prisma) {
           ...CANDIDATE_DEEP_INCLUDE,
           createdBy: { select: { id: true, name: true } },
           assignedTo: { select: { id: true, name: true } },
-          shortlistedJob: { include: { employer: true } },
+          shortlistedJob: { include: { employer: { select: EMPLOYER_PUBLIC_SELECT } } },
         },
       });
       if (!candidate) return res.status(404).json({ error: 'Candidate not found' });
       const adminMap = await getAdminMap();
       res.json({ success: true, candidate: enrichCandidateWithSourceLabel(candidate, adminMap) });
     } catch (err) {
-      console.error('Fetch candidate:', err.message);
-      res.status(500).json({ error: 'Failed to fetch candidate' });
+      sendRouteError(res, err, 'Failed to fetch candidate', 'Fetch candidate:');
     }
   });
 
@@ -337,8 +306,7 @@ export default function createAdminRoutes(prisma) {
       const adminMap = await getAdminMap();
       res.status(201).json({ success: true, candidate: enrichCandidateWithSourceLabel(candidate, adminMap) });
     } catch (err) {
-      console.error('Admin create candidate:', err.message);
-      res.status(500).json({ error: 'Failed to create candidate' });
+      sendRouteError(res, err, 'Failed to create candidate', 'Admin create candidate:');
     }
   });
 
@@ -358,9 +326,7 @@ export default function createAdminRoutes(prisma) {
       });
       res.json({ success: true, candidate: updated });
     } catch (err) {
-      const code = err.statusCode || 500;
-      if (code >= 500) console.error('Admin status update:', err.message);
-      res.status(code).json({ error: err.message || 'Failed to update status' });
+      sendRouteError(res, err, 'Failed to update status', 'Admin status update:');
     }
   });
 
@@ -394,14 +360,16 @@ export default function createAdminRoutes(prisma) {
 
       res.json({ success: true, subAdmins: enriched });
     } catch (err) {
-      console.error('List sub-admins:', err.message);
-      res.status(500).json({ error: 'Failed to fetch sub-admins' });
+      sendRouteError(res, err, 'Failed to fetch sub-admins', 'List sub-admins:');
     }
   });
 
   router.get('/jobs', async (req, res) => {
     try {
       const { location, employerId, district, role } = req.query;
+      for (const [key, value] of Object.entries({ location, employerId, district, role })) {
+        optionalString(value, key, 200);
+      }
       const filters = { isActive: true };
       if (location || district) filters.location = { has: location || district };
       if (employerId) filters.employerId = employerId;
@@ -420,8 +388,7 @@ export default function createAdminRoutes(prisma) {
 
       res.json({ success: true, jobs: jobsWithEmployerName });
     } catch (err) {
-      console.error('Fetch jobs:', err.message);
-      res.status(500).json({ error: 'Failed to fetch jobs' });
+      sendRouteError(res, err, 'Failed to fetch jobs', 'Fetch jobs:');
     }
   });
 
@@ -432,10 +399,9 @@ export default function createAdminRoutes(prisma) {
         include: { jobs: true },
       });
       if (!employer) return res.status(404).json({ error: 'Employer not found' });
-      res.json({ success: true, employer, jobs: employer.jobs });
+      res.json({ success: true, employer: serializeEmployer(employer), jobs: employer.jobs });
     } catch (err) {
-      console.error('Fetch employer jobs:', err.message);
-      res.status(500).json({ error: 'Failed to fetch employer jobs' });
+      sendRouteError(res, err, 'Failed to fetch employer jobs', 'Fetch employer jobs:');
     }
   });
 
@@ -499,8 +465,7 @@ export default function createAdminRoutes(prisma) {
 
       res.json({ success: true, job, matches: candidates });
     } catch (err) {
-      console.error('Fetch job matches:', err.message);
-      res.status(500).json({ error: 'Failed to fetch matches' });
+      sendRouteError(res, err, 'Failed to fetch matches', 'Fetch job matches:');
     }
   });
 
@@ -540,8 +505,7 @@ export default function createAdminRoutes(prisma) {
         },
       });
     } catch (err) {
-      console.error('Notifications:', err.message);
-      res.status(500).json({ error: 'Failed to fetch notifications' });
+      sendRouteError(res, err, 'Failed to fetch notifications', 'Notifications:');
     }
   });
 
@@ -602,33 +566,13 @@ export default function createAdminRoutes(prisma) {
         await tx.candidateExperience.deleteMany({ where: { candidateId } });
 
         // Re-create new associated rows
-        if (body.education?.length) {
-          await tx.candidateEducation.createMany({
-            data: body.education.map((item) => ({
-              candidateId,
-              institution: item.institution || '',
-              course: item.course || '',
-            })),
-          });
-        }
-        if (body.technical?.length) {
-          await tx.candidateTechnical.createMany({
-            data: body.technical.map((item) => ({
-              candidateId,
-              institution: item.institution || '',
-              course: item.course || '',
-            })),
-          });
-        }
-        if (body.experience?.length) {
-          await tx.candidateExperience.createMany({
-            data: body.experience.map((item) => ({
-              candidateId,
-              institution: item.institution || '',
-              fromYear: String(item.fromYear || ''),
-              toYear: String(item.toYear || ''),
-            })),
-          });
+        const educationRows = buildCourseRows(candidateId, body.education);
+        if (educationRows.length) await tx.candidateEducation.createMany({ data: educationRows });
+        const technicalRows = buildCourseRows(candidateId, body.technical);
+        if (technicalRows.length) await tx.candidateTechnical.createMany({ data: technicalRows });
+        const experienceRows = buildExperienceRows(candidateId, body.experience);
+        if (experienceRows.length) {
+          await tx.candidateExperience.createMany({ data: experienceRows });
         }
 
         return tx.candidate.update({
@@ -637,9 +581,9 @@ export default function createAdminRoutes(prisma) {
             fullName: sanitizeString(body.fullName, 100),
             phoneNumber1: body.phoneNumber1,
             phoneNumber2: body.phoneNumber2,
-            dob: body.dob ? new Date(body.dob) : null,
-            sex: body.sex,
-            maritalStatus: body.maritalStatus,
+            dob: parseOptionalDate(body.dob, 'date of birth', { birthDate: true }),
+            sex: sanitizeString(body.sex, 20),
+            maritalStatus: sanitizeString(body.maritalStatus, 20),
             familyPhonePrimary: body.familyPhonePrimary,
             familyPhoneBackup: body.familyPhoneBackup,
             emailId: body.emailId,
@@ -673,21 +617,19 @@ export default function createAdminRoutes(prisma) {
       const adminMap = await getAdminMap();
       res.json({ success: true, candidate: enrichCandidateWithSourceLabel(updated, adminMap) });
     } catch (err) {
-      console.error('Admin edit candidate:', err.message);
-      res.status(500).json({ error: 'Failed to update candidate' });
+      sendRouteError(res, err, 'Failed to update candidate', 'Admin edit candidate:');
     }
   });
 
   router.post('/jobs', async (req, res) => {
     try {
-      const { employerId, roleTitle, salaryRange, location, maritalStatus, educationLevel, expRequired, vacanciesCount, minAge, maxAge } = req.body;
+      const { employerId } = req.body;
 
-      if (!employerId) {
+      if (!employerId || typeof employerId !== 'string') {
         return res.status(400).json({ error: 'Employer ID is required' });
       }
-      if (!roleTitle?.trim()) {
-        return res.status(400).json({ error: 'Role Title is required' });
-      }
+
+      const jobData = buildJobData(req.body, { roleTitleMax: 200 });
 
       // Verify employer exists
       const employer = await prisma.employer.findUnique({ where: { id: employerId } });
@@ -696,25 +638,12 @@ export default function createAdminRoutes(prisma) {
       }
 
       const job = await prisma.jobRequirement.create({
-        data: {
-          employerId,
-          roleTitle: sanitizeString(roleTitle, 200),
-          salaryRange: sanitizeString(salaryRange, 100),
-          location: Array.isArray(location) ? location.map(l => sanitizeString(l, 100)) : [],
-          maritalStatus: sanitizeString(maritalStatus, 50),
-          educationLevel: sanitizeString(educationLevel, 200),
-          expRequired: typeof expRequired === 'number' ? expRequired : (parseInt(expRequired, 10) || 0),
-          vacanciesCount: typeof vacanciesCount === 'number' ? vacanciesCount : (parseInt(vacanciesCount, 10) || 1),
-          minAge: typeof minAge === 'number' ? minAge : (parseInt(minAge, 10) || 18),
-          maxAge: typeof maxAge === 'number' ? maxAge : (parseInt(maxAge, 10) || 99),
-          isActive: true
-        }
+        data: { ...jobData, employerId, isActive: true },
       });
 
       res.status(201).json({ success: true, job });
     } catch (err) {
-      console.error('Create job requirement by admin:', err.message);
-      res.status(500).json({ error: 'Failed to create job requirement: ' + err.message });
+      sendRouteError(res, err, 'Failed to create job requirement', 'Create job requirement by admin:');
     }
   });
 

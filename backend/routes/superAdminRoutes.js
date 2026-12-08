@@ -1,13 +1,14 @@
 import express from 'express';
-import { authenticateAdmin, requireRole } from '../middleware/auth.js';
+import { sendRouteError } from '../utils/httpErrors.js';
+import { authenticateAdmin, requireActiveAdmin, requireRole } from '../middleware/auth.js';
 import { hashPassword } from '../utils/password.js';
 import { serializeAdminUser } from '../utils/serializers.js';
-import { validateAdminAccountInput, normalizePhone, isValidEmail, isValidPhone, isValidDistrict } from '../utils/validation.js';
+import { validateAdminAccountInput, normalizePhone, isValidEmail, isValidPhone, isValidDistrict, parseIntInRange } from '../utils/validation.js';
 import { getSmtpStatus } from '../services/emailService.js';
 
 export default function createSuperAdminRoutes(prisma) {
   const router = express.Router();
-  router.use(authenticateAdmin, requireRole(['SUPER_ADMIN']));
+  router.use(authenticateAdmin, requireActiveAdmin(prisma), requireRole(['SUPER_ADMIN']));
 
   router.get('/admins', async (req, res) => {
     try {
@@ -37,8 +38,7 @@ export default function createSuperAdminRoutes(prisma) {
 
       res.json({ success: true, admins: enriched });
     } catch (err) {
-      console.error('List admins:', err.message);
-      res.status(500).json({ error: 'Failed to fetch admins' });
+      sendRouteError(res, err, 'Failed to fetch admins', 'List admins:');
     }
   });
 
@@ -68,8 +68,7 @@ export default function createSuperAdminRoutes(prisma) {
 
       res.status(201).json({ success: true, admin: serializeAdminUser(admin) });
     } catch (err) {
-      console.error('Create admin:', err.message);
-      res.status(500).json({ error: 'Failed to create admin' });
+      sendRouteError(res, err, 'Failed to create admin', 'Create admin:');
     }
   });
 
@@ -81,8 +80,7 @@ export default function createSuperAdminRoutes(prisma) {
       });
       res.json({ success: true, admin: serializeAdminUser(admin) });
     } catch (err) {
-      console.error('Deactivate admin:', err.message);
-      res.status(500).json({ error: 'Failed to deactivate admin' });
+      sendRouteError(res, err, 'Failed to deactivate admin', 'Deactivate admin:');
     }
   });
 
@@ -116,13 +114,14 @@ export default function createSuperAdminRoutes(prisma) {
 
       res.status(201).json({ success: true, subAdmin: serializeAdminUser(subAdmin) });
     } catch (err) {
-      console.error('Create sub-admin:', err.message);
-      res.status(500).json({ error: 'Failed to create sub-admin' });
+      sendRouteError(res, err, 'Failed to create sub-admin', 'Create sub-admin:');
     }
   });
 
   router.put('/sub-admins/:id', async (req, res) => {
     const { name, email, phone, region } = req.body;
+    const notText = Object.entries({ name, email, phone, region }).find(([, v]) => v !== undefined && v !== null && typeof v !== 'string');
+    if (notText) return res.status(400).json({ error: `${notText[0]} must be text` });
 
     if (email && !isValidEmail(email)) {
       return res.status(400).json({ error: 'Invalid email address' });
@@ -146,13 +145,15 @@ export default function createSuperAdminRoutes(prisma) {
       });
       res.json({ success: true, subAdmin: serializeAdminUser(subAdmin) });
     } catch (err) {
-      console.error('Update sub-admin:', err.message);
-      res.status(500).json({ error: 'Failed to update sub-admin' });
+      sendRouteError(res, err, 'Failed to update sub-admin', 'Update sub-admin:');
     }
   });
 
   router.put('/sub-admins/:id/deactivate', async (req, res) => {
     const { reassignOpenCandidatesTo } = req.body;
+    if (reassignOpenCandidatesTo !== undefined && reassignOpenCandidatesTo !== null && typeof reassignOpenCandidatesTo !== 'string') {
+      return res.status(400).json({ error: 'Invalid replacement sub-admin' });
+    }
     const subAdminId = req.params.id;
 
     try {
@@ -202,8 +203,7 @@ export default function createSuperAdminRoutes(prisma) {
 
       res.json({ success: true, reassigned: openCandidates.length });
     } catch (err) {
-      console.error('Deactivate sub-admin:', err.message);
-      res.status(500).json({ error: 'Failed to deactivate sub-admin' });
+      sendRouteError(res, err, 'Failed to deactivate sub-admin', 'Deactivate sub-admin:');
     }
   });
 
@@ -230,8 +230,7 @@ export default function createSuperAdminRoutes(prisma) {
         }
       });
     } catch (err) {
-      console.error('Analytics summary:', err.message);
-      res.status(500).json({ error: 'Failed to fetch summary analytics' });
+      sendRouteError(res, err, 'Failed to fetch summary analytics', 'Analytics summary:');
     }
   });
 
@@ -243,8 +242,7 @@ export default function createSuperAdminRoutes(prisma) {
       });
       res.json({ success: true, funnel: statuses.map((s) => ({ status: s.status, count: s._count.id })) });
     } catch (err) {
-      console.error('Analytics funnel:', err.message);
-      res.status(500).json({ error: 'Failed to fetch funnel data' });
+      sendRouteError(res, err, 'Failed to fetch funnel data', 'Analytics funnel:');
     }
   });
 
@@ -256,8 +254,7 @@ export default function createSuperAdminRoutes(prisma) {
       });
       res.json({ success: true, breakdown: sources.map((s) => ({ source: s.source, count: s._count.id })) });
     } catch (err) {
-      console.error('Analytics source:', err.message);
-      res.status(500).json({ error: 'Failed to fetch source breakdown' });
+      sendRouteError(res, err, 'Failed to fetch source breakdown', 'Analytics source:');
     }
   });
 
@@ -289,8 +286,7 @@ export default function createSuperAdminRoutes(prisma) {
         districts: districts.map((d) => ({ district: d, supply: supply[d] || 0, demand: demand[d] || 0 })),
       });
     } catch (err) {
-      console.error('Analytics district:', err.message);
-      res.status(500).json({ error: 'Failed to fetch district data' });
+      sendRouteError(res, err, 'Failed to fetch district data', 'Analytics district:');
     }
   });
 
@@ -314,8 +310,7 @@ export default function createSuperAdminRoutes(prisma) {
       leaderboard.sort((a, b) => b.placed - a.placed || b.verified - a.verified);
       res.json({ success: true, leaderboard });
     } catch (err) {
-      console.error('Analytics leaderboard:', err.message);
-      res.status(500).json({ error: 'Failed to fetch leaderboard' });
+      sendRouteError(res, err, 'Failed to fetch leaderboard', 'Analytics leaderboard:');
     }
   });
 
@@ -341,14 +336,13 @@ export default function createSuperAdminRoutes(prisma) {
 
       res.json({ success: true, timeToPlacement: result });
     } catch (err) {
-      console.error('Analytics time-to-placement:', err.message);
-      res.status(500).json({ error: 'Failed to fetch time-to-placement' });
+      sendRouteError(res, err, 'Failed to fetch time-to-placement', 'Analytics time-to-placement:');
     }
   });
 
   router.get('/analytics/aging', async (req, res) => {
     try {
-      const thresholdDays = parseInt(req.query.days || '7', 10);
+      const thresholdDays = parseIntInRange(req.query.days, { min: 1, max: 3650, fallback: 7, label: 'days' });
       const cutoff = new Date(Date.now() - thresholdDays * 24 * 60 * 60 * 1000);
 
       const candidates = await prisma.candidate.findMany({
@@ -375,8 +369,7 @@ export default function createSuperAdminRoutes(prisma) {
 
       res.json({ success: true, aging: bySubAdmin, thresholdDays });
     } catch (err) {
-      console.error('Analytics aging:', err.message);
-      res.status(500).json({ error: 'Failed to fetch aging data' });
+      sendRouteError(res, err, 'Failed to fetch aging data', 'Analytics aging:');
     }
   });
 
@@ -403,8 +396,7 @@ export default function createSuperAdminRoutes(prisma) {
         })),
       });
     } catch (err) {
-      console.error('Analytics placement rate:', err.message);
-      res.status(500).json({ error: 'Failed to fetch placement rate' });
+      sendRouteError(res, err, 'Failed to fetch placement rate', 'Analytics placement rate:');
     }
   });
 
@@ -428,8 +420,7 @@ export default function createSuperAdminRoutes(prisma) {
         trend: Object.entries(byWeek).map(([week, data]) => ({ week, ...data })),
       });
     } catch (err) {
-      console.error('Analytics employer trend:', err.message);
-      res.status(500).json({ error: 'Failed to fetch employer trend' });
+      sendRouteError(res, err, 'Failed to fetch employer trend', 'Analytics employer trend:');
     }
   });
 
@@ -467,8 +458,7 @@ export default function createSuperAdminRoutes(prisma) {
         }),
       });
     } catch (err) {
-      console.error('Analytics activity:', err.message);
-      res.status(500).json({ error: 'Failed to fetch activity calendar' });
+      sendRouteError(res, err, 'Failed to fetch activity calendar', 'Analytics activity:');
     }
   });
 
@@ -514,8 +504,7 @@ export default function createSuperAdminRoutes(prisma) {
 
       res.json({ success: true, message: `${targetRole === 'SUB_ADMIN' ? 'Sub-Admin' : 'Admin'} permanently deleted and credentials freed.` });
     } catch (err) {
-      console.error(`Delete ${targetRole.toLowerCase()}:`, err.message);
-      res.status(500).json({ error: `Failed to delete ${targetRole === 'SUB_ADMIN' ? 'sub-admin' : 'admin'}` });
+      sendRouteError(res, err, `Failed to delete ${targetRole === 'SUB_ADMIN' ? 'sub-admin' : 'admin'}`, `Delete ${targetRole.toLowerCase()}:`);
     }
   };
 
@@ -530,8 +519,7 @@ export default function createSuperAdminRoutes(prisma) {
       });
       res.json({ success: true, admin: serializeAdminUser(admin) });
     } catch (err) {
-      console.error('Activate admin:', err.message);
-      res.status(500).json({ error: 'Failed to activate admin' });
+      sendRouteError(res, err, 'Failed to activate admin', 'Activate admin:');
     }
   });
 
@@ -543,8 +531,7 @@ export default function createSuperAdminRoutes(prisma) {
       });
       res.json({ success: true, subAdmin: serializeAdminUser(subAdmin) });
     } catch (err) {
-      console.error('Activate sub-admin:', err.message);
-      res.status(500).json({ error: 'Failed to activate sub-admin' });
+      sendRouteError(res, err, 'Failed to activate sub-admin', 'Activate sub-admin:');
     }
   });
 
@@ -631,8 +618,7 @@ export default function createSuperAdminRoutes(prisma) {
 
       res.json({ success: true, logs: logs.slice(0, 50) });
     } catch (err) {
-      console.error('Analytics activity logs:', err.message);
-      res.status(500).json({ error: 'Failed to fetch activity logs' });
+      sendRouteError(res, err, 'Failed to fetch activity logs', 'Analytics activity logs:');
     }
   });
 

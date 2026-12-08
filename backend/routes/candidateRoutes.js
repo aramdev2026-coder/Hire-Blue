@@ -1,11 +1,14 @@
+import crypto from 'crypto';
 import express from 'express';
 import jwt from 'jsonwebtoken';
-import axios from 'axios';
 import rateLimit from 'express-rate-limit';
 import env from '../config/env.js';
 import AppError from '../utils/AppError.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
-import { sanitizeString } from '../utils/validation.js';
+import {
+  sanitizeString, buildExperienceRows, buildCourseRows, normalizePhone, isValidPhone, isValidEmail,
+  optionalString, optionalStringArray, parseOptionalDate, MAX_LENGTHS,
+} from '../utils/validation.js';
 import { authenticateCandidate, enforceCandidateOwnership } from '../middleware/security.js';
 import { sendOTPEmail, sendWelcomeCandidateEmail } from '../services/emailService.js';
 import { CANDIDATE_DEEP_INCLUDE } from '../utils/queries.js';
@@ -14,8 +17,8 @@ import logger from '../utils/logger.js';
 export default function createCandidateRoutes(prisma) {
   const router = express.Router();
 
-  // Helper — generate 6 digit OTP
-  const generateOTP = () => Math.floor(100000 + Math.random() * 900000).toString();
+  // Helper — generate 6 digit OTP (cryptographically secure)
+  const generateOTP = () => crypto.randomInt(100000, 1000000).toString();
 
   // Helper — delete expired OTPs for an email (cleanup)
   const cleanupOldOTPs = async (prismaInstance, email) => {
@@ -42,6 +45,37 @@ export default function createCandidateRoutes(prisma) {
     message: { error: 'Too many login attempts. Please try again in 15 minutes.' },
   });
 
+  // Helper — generate, persist, and dispatch (or log in console mode) an OTP
+  const issueAndDispatchOtp = async (emailLower, { isResend = false } = {}) => {
+    await cleanupOldOTPs(prisma, emailLower);
+
+    const otp = generateOTP();
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes from now
+
+    await prisma.otpToken.create({
+      data: {
+        email: emailLower,
+        otp,
+        expiresAt,
+        attempts: 0,
+      },
+    });
+
+    // Only print the OTP when no real email is sent (console mode is never used in production)
+    if (env.EMAIL_MODE !== 'smtp') {
+      console.log('\n=========================================');
+      console.log(`🔑 DEV ${isResend ? 'RESEND ' : ''}OTP CODE FOR ${emailLower}: ${otp}`);
+      console.log('ℹ️  EMAIL_MODE=console — Email NOT sent');
+      console.log('=========================================\n');
+    }
+
+    if (env.EMAIL_MODE === 'smtp') {
+      sendOTPEmail(emailLower, otp).catch((err) => {
+        logger.error(`❌ Failed to ${isResend ? 'resend' : 'send'} OTP email in background: ${err.message || err}`);
+      });
+    }
+  };
+
   // ─────────────────────────────────────────────────────────────────
   // STEP 1 - TRANSMIT EMAIL OTP
   // ─────────────────────────────────────────────────────────────────
@@ -54,36 +88,14 @@ export default function createCandidateRoutes(prisma) {
       throw new AppError('Invalid email format', 400);
     }
 
-    // Clean up old OTPs
-    await cleanupOldOTPs(prisma, emailLower);
+    await issueAndDispatchOtp(emailLower);
 
-    // Generate new OTP
-    const otp = generateOTP();
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes from now
-
-    // Save to database
-    await prisma.otpToken.create({
-      data: {
-        email: emailLower,
-        otp,
-        expiresAt,
-        attempts: 0,
-      }
+    res.json({
+      success: true,
+      message: env.EMAIL_MODE === 'smtp'
+        ? 'OTP sent to your email.'
+        : 'OTP logged to dev console (email skipped).',
     });
-
-    // Log the OTP code immediately in dev environment for quick access
-    if (env.NODE_ENV !== 'production') {
-      console.log('\n=========================================');
-      console.log(`🔑 DEV OTP CODE FOR ${emailLower}: ${otp}`);
-      console.log('=========================================\n');
-    }
-
-    // Fire email sending in the background (does not block client response)
-    sendOTPEmail(emailLower, otp).catch((err) => {
-      logger.error(`❌ Failed to send OTP email in background: ${err.message || err}`);
-    });
-
-    res.json({ success: true, message: 'OTP sent to your email.' });
   }));
 
   // ─────────────────────────────────────────────────────────────────
@@ -96,9 +108,11 @@ export default function createCandidateRoutes(prisma) {
     const emailLower = String(email).trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailLower)) throw new AppError('Invalid email format', 400);
 
-    const isBypass = env.NODE_ENV !== 'production' && String(otpCode) === '123456';
+    const isBypass = env.ALLOW_DEV_OTP_BYPASS && String(otpCode) === '123456';
 
-    if (!isBypass) {
+    if (isBypass) {
+      await cleanupOldOTPs(prisma, emailLower);
+    } else {
       // Find the latest OTP token record
       const record = await prisma.otpToken.findFirst({
         where: { email: emailLower },
@@ -144,7 +158,7 @@ export default function createCandidateRoutes(prisma) {
         candidate = await prisma.candidate.create({
           data: { 
             emailId: emailLower, 
-            phoneNumber1: 'EMAIL_AUTO_' + Math.random().toString(36).substring(2, 15),
+            phoneNumber1: 'EMAIL_AUTO_' + crypto.randomBytes(8).toString('hex'),
             status: 'PENDING_WIZARD', 
             source: 'USER_PORTAL' 
           }
@@ -191,49 +205,67 @@ export default function createCandidateRoutes(prisma) {
       }
     }
 
-    // Clean up old OTPs
-    await cleanupOldOTPs(prisma, emailLower);
+    await issueAndDispatchOtp(emailLower, { isResend: true });
 
-    // Generate new OTP
-    const otp = generateOTP();
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
-
-    await prisma.otpToken.create({
-      data: { email: emailLower, otp, expiresAt, attempts: 0 }
+    res.json({
+      success: true,
+      message: env.EMAIL_MODE === 'smtp'
+        ? 'New OTP sent to your email.'
+        : 'New OTP logged to dev console (email skipped).',
     });
-
-    // Log the OTP code immediately in dev environment for quick access
-    if (env.NODE_ENV !== 'production') {
-      console.log('\n=========================================');
-      console.log(`🔑 DEV RESEND OTP CODE FOR ${emailLower}: ${otp}`);
-      console.log('=========================================\n');
-    }
-
-    // Fire email sending in the background (does not block client response)
-    sendOTPEmail(emailLower, otp).catch((err) => {
-      logger.error(`❌ Failed to resend OTP email in background: ${err.message || err}`);
-    });
-
-    res.json({ success: true, message: 'New OTP sent to your email.' });
   }));
 
   // ─────────────────────────────────────────────────────────────────
   // INTERMEDIATE PROFILE SAVE ENGINE
   // ─────────────────────────────────────────────────────────────────
   router.post('/save-wizard-step', authenticateCandidate, enforceCandidateOwnership, asyncHandler(async (req, res) => {
-    const { candidateId, sectionIndex, updatedPayload: p } = req.body;
+    const { candidateId, sectionIndex } = req.body;
+    const p = req.body.updatedPayload && typeof req.body.updatedPayload === 'object' ? req.body.updatedPayload : {};
     const effectiveId = candidateId || req.candidate.id;
 
     if (parseInt(effectiveId, 10) !== req.candidate.id) {
       throw new AppError('You can only update your own profile', 403);
     }
 
-    if (Number(sectionIndex) === 1) {
+    const section = Number(sectionIndex);
+    if (![1, 2, 3].includes(section)) {
+      throw new AppError('sectionIndex must be 1, 2 or 3', 400);
+    }
+
+    if (section === 1) {
+      // Same rules as the wizard form (ProfileWizard.jsx), enforced server-side
+      const textFields = {
+        fullName: 100, sex: 20, maritalStatus: 20, dob: 30, phoneNumber1: 20, phoneNumber2: 20,
+        familyPhonePrimary: 20, familyPhoneBackup: 20, secondaryEmailId: MAX_LENGTHS.email,
+        presentAddress: 1000, presentDistrict: 100, presentState: 100,
+        permanentAddress: 1000, permanentDistrict: 100, permanentState: 100,
+      };
+      for (const [field, max] of Object.entries(textFields)) optionalString(p[field], field, max);
+
+      const phone1 = p.phoneNumber1 ? normalizePhone(p.phoneNumber1) : undefined;
+      if (phone1 !== undefined && !isValidPhone(phone1, { required: true })) {
+        throw new AppError('Enter a valid 10-digit mobile number', 400);
+      }
+      const phone2 = p.phoneNumber2 ? normalizePhone(p.phoneNumber2) : null;
+      if (phone2 && !isValidPhone(phone2)) {
+        throw new AppError('Enter a valid 10-digit alternate mobile number', 400);
+      }
+      // Family numbers have no format rule in the form (may be landlines): allow phone characters only
+      for (const field of ['familyPhonePrimary', 'familyPhoneBackup']) {
+        if (p[field] && !/^[0-9+()\-\s]{6,20}$/.test(p[field])) {
+          throw new AppError(`Invalid ${field}`, 400);
+        }
+      }
+      if (p.secondaryEmailId && !isValidEmail(p.secondaryEmailId)) {
+        throw new AppError('Please enter a valid secondary email address', 400);
+      }
+      const dob = parseOptionalDate(p.dob, 'date of birth', { birthDate: true });
+
       // 🛡️ Check if another candidate has the same phoneNumber1 to prevent database conflict
-      if (p.phoneNumber1) {
+      if (phone1) {
         const existing = await prisma.candidate.findFirst({
           where: {
-            phoneNumber1: p.phoneNumber1,
+            phoneNumber1: phone1,
             NOT: { id: req.candidate.id }
           }
         });
@@ -246,15 +278,15 @@ export default function createCandidateRoutes(prisma) {
         where: { id: req.candidate.id },
         data: {
           fullName: sanitizeString(p.fullName, 100),
-          dob: p.dob ? new Date(p.dob) : null,
+          dob,
           sex: sanitizeString(p.sex, 20),
           maritalStatus: sanitizeString(p.maritalStatus, 20),
-          phoneNumber1: p.phoneNumber1 || undefined, // Save the updated primary phone number
-          phoneNumber2: p.phoneNumber2 || null,
-          familyPhonePrimary: p.familyPhonePrimary || null,
-          familyPhoneBackup: p.familyPhoneBackup || null,
-          emailId: p.emailId || null,
-          secondaryEmailId: p.secondaryEmailId || null,
+          phoneNumber1: phone1, // undefined keeps the current value
+          phoneNumber2: phone2,
+          familyPhonePrimary: p.familyPhonePrimary?.trim() || null,
+          familyPhoneBackup: p.familyPhoneBackup?.trim() || null,
+          // emailId is intentionally not updatable here: it is the OTP-verified login identity
+          secondaryEmailId: p.secondaryEmailId?.trim().toLowerCase() || null,
           presentAddress: sanitizeString(p.presentAddress, 500),
           presentDistrict: sanitizeString(p.presentDistrict, 50),
           presentState: sanitizeString(p.presentState, 50),
@@ -263,7 +295,12 @@ export default function createCandidateRoutes(prisma) {
           permanentState: sanitizeString(p.permanentState, 50),
         },
       });
-    } else if (Number(sectionIndex) === 2) {
+    } else if (section === 2) {
+      optionalStringArray(p.jobRoles, 'jobRoles', { maxItems: 50, maxLength: 100 });
+      optionalStringArray(p.preferredDistricts, 'preferredDistricts', { maxItems: 50, maxLength: 100 });
+      optionalStringArray(p.languagesKnown, 'languagesKnown', { maxItems: 50, maxLength: 100 });
+      optionalString(p.expectedSalary, 'expectedSalary', MAX_LENGTHS.salary);
+
       await prisma.candidate.update({
         where: { id: req.candidate.id },
         data: {
@@ -273,20 +310,27 @@ export default function createCandidateRoutes(prisma) {
           languagesKnown: { set: Array.isArray(p.languagesKnown) ? p.languagesKnown.map(l => sanitizeString(l, 50)) : [] },
         },
       });
-    } else if (Number(sectionIndex) === 3) {
-      const education = Array.isArray(p.education) ? p.education.filter(item => item?.institution?.trim()) : [];
-      const technical = Array.isArray(p.technical) ? p.technical.filter(item => item?.institution?.trim()) : [];
-      const experience = Array.isArray(p.experience) ? p.experience.filter(item => item?.institution?.trim()) : [];
+    } else if (section === 3) {
+      for (const field of ['education', 'technical', 'experience']) {
+        if (p[field] !== undefined && p[field] !== null && (!Array.isArray(p[field]) || p[field].length > 30)) {
+          throw new AppError(`${field} must be a list of up to 30 entries`, 400);
+        }
+      }
+      // Wizard rows are only kept when they name an institution (as before)
+      const withInstitution = (rows) => (Array.isArray(rows) ? rows.filter((item) => typeof item?.institution === 'string' && item.institution.trim()) : []);
+      const education = buildCourseRows(req.candidate.id, withInstitution(p.education));
+      const technical = buildCourseRows(req.candidate.id, withInstitution(p.technical));
+      const experience = buildExperienceRows(req.candidate.id, p.experience);
 
-      await prisma.$transaction([
-        prisma.candidateEducation.deleteMany({ where: { candidateId: req.candidate.id } }),
-        prisma.candidateTechnical.deleteMany({ where: { candidateId: req.candidate.id } }),
-        prisma.candidateExperience.deleteMany({ where: { candidateId: req.candidate.id } }),
-      ]);
-
-      if (education.length) await prisma.candidateEducation.createMany({ data: education.map(item => ({ candidateId: req.candidate.id, institution: sanitizeString(item.institution, 200) || '', course: sanitizeString(item.course, 200) || '' })) });
-      if (technical.length) await prisma.candidateTechnical.createMany({ data: technical.map(item => ({ candidateId: req.candidate.id, institution: sanitizeString(item.institution, 200) || '', course: sanitizeString(item.course, 200) || '' })) });
-      if (experience.length) await prisma.candidateExperience.createMany({ data: experience.map(item => ({ candidateId: req.candidate.id, institution: sanitizeString(item.institution, 200) || '', fromYear: sanitizeString(item.fromYear, 10) || '', toYear: sanitizeString(item.toYear, 10) || '' })) });
+      // One transaction: a failed insert can no longer leave the profile with its history wiped
+      await prisma.$transaction(async (tx) => {
+        await tx.candidateEducation.deleteMany({ where: { candidateId: req.candidate.id } });
+        await tx.candidateTechnical.deleteMany({ where: { candidateId: req.candidate.id } });
+        await tx.candidateExperience.deleteMany({ where: { candidateId: req.candidate.id } });
+        if (education.length) await tx.candidateEducation.createMany({ data: education });
+        if (technical.length) await tx.candidateTechnical.createMany({ data: technical });
+        if (experience.length) await tx.candidateExperience.createMany({ data: experience });
+      });
     }
     res.json({ success: true, message: 'Section baseline checkpoint saved successfully' });
   }));
@@ -300,17 +344,26 @@ export default function createCandidateRoutes(prisma) {
       select: { fullName: true, emailId: true, status: true }
     });
     
-    // Only send welcome email if profile is brand new (first-time submission)
-    const isFirstTime = candidate && (candidate.status === 'NEW' || req.body?.shouldSendWelcomeEmail === true);
-    
-    await prisma.candidate.update({ where: { id: req.candidate.id }, data: { status: 'PENDING_ADMIN_CALL' } });
-    
-    if (isFirstTime && candidate && candidate.emailId) {
+    if (!candidate) throw new AppError('Candidate not found', 404);
+
+    // Only profiles that haven't entered the admin pipeline yet move to PENDING_ADMIN_CALL.
+    // Statuses set by admins (VERIFIED, PLACED, BLACKLISTED, ...) must not be reset by the candidate.
+    const isFirstSubmission = candidate.status === 'PENDING_WIZARD';
+    const canEnterPipeline = isFirstSubmission || candidate.status === 'NEW';
+    const newStatus = canEnterPipeline ? 'PENDING_ADMIN_CALL' : candidate.status;
+
+    if (canEnterPipeline) {
+      await prisma.candidate.update({ where: { id: req.candidate.id }, data: { status: newStatus } });
+    }
+
+    // Welcome email is decided server-side only: once, on the first self-registered submission.
+    // (Admin-created candidates already receive it when the admin creates them.)
+    if (isFirstSubmission && candidate.emailId) {
       sendWelcomeCandidateEmail(candidate.emailId, candidate.fullName).catch(err => {
         logger.error(`Failed sending welcome candidate email async: ${err.message}`);
       });
     }
-    res.json({ success: true });
+    res.json({ success: true, status: newStatus });
   }));
 
   // ─────────────────────────────────────────────────────────────────

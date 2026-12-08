@@ -41,6 +41,24 @@ export function serializeAdminUser(admin) {
   return safe;
 }
 
+// Employer fields that are safe to return to clients (never the password hash)
+export const EMPLOYER_PUBLIC_SELECT = {
+  id: true,
+  companyName: true,
+  email: true,
+  phoneNumber: true,
+  status: true,
+  createdAt: true,
+  approvedById: true,
+  approvedAt: true,
+};
+
+export function serializeEmployer(employer) {
+  if (!employer) return employer;
+  const { password, ...safe } = employer;
+  return safe;
+}
+
 export function enrichCandidateWithSourceLabel(candidate, adminMap = {}) {
   if (!candidate) return candidate;
   let sourceLabel = 'Self-registered';

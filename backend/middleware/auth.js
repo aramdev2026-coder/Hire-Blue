@@ -32,6 +32,30 @@ export function authenticateAdmin(req, res, next) {
   }
 }
 
+/**
+ * Re-checks the admin against the database on every request, so deactivating,
+ * deleting or changing the role of an admin takes effect immediately instead of
+ * when their JWT expires. The role from the database replaces the token's role.
+ * Must run after authenticateAdmin.
+ */
+export function requireActiveAdmin(prisma) {
+  return async (req, res, next) => {
+    try {
+      const admin = await prisma.admin.findUnique({
+        where: { id: req.admin?.id },
+        select: { id: true, role: true, email: true, name: true, isActive: true },
+      });
+      if (!admin || !admin.isActive) {
+        return res.status(401).json({ error: 'Your account is inactive or no longer exists' });
+      }
+      req.admin = { id: admin.id, role: admin.role, email: admin.email, name: admin.name };
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
 export function requireRole(roles) {
   return (req, res, next) => {
     if (!req.admin || !roles.includes(req.admin.role)) {

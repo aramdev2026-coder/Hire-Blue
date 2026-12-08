@@ -35,6 +35,10 @@ export default function CompanyVerification({ employers, filter, setFilter, load
       setModalError('Password is required');
       return;
     }
+    if (form.password.trim().length < 8) {
+      setModalError('Password must be at least 8 characters');
+      return;
+    }
 
     setSubmitting(true);
     try {

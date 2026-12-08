@@ -41,9 +41,12 @@ export default function EmployerAuth({ backendUrl, onAuthSuccess }) {
         const data = await logInEmployer(form.identifier, form.password);
         onAuthSuccess(data.token, data.employerId, data.companyName);
       } else {
-        await signUpEmployer(form.companyName, form.email, form.phoneNumber, form.password);
-        
-        setMsg({ type: 'success', text: 'Account created successfully. You can log in now.' });
+        const data = await signUpEmployer(form.companyName, form.email, form.phoneNumber, form.password);
+
+        setMsg({
+          type: 'success',
+          text: data?.message || 'Account created. Our team will verify your company before you can log in.',
+        });
         setForm({ companyName: '', email: '', phoneNumber: '', password: '', identifier: '' });
         setTimeout(() => setIsLogin(true), 3000);
       }

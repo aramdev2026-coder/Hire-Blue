@@ -91,15 +91,12 @@ function mapCandidateToForm(c) {
   const present = splitAddr(c.presentAddress);
   const permanent = splitAddr(c.permanentAddress);
 
-  const parsedExp = (c.experience || []).map((exp) => {
-    const match = (exp.institution || '').match(/^(.*?)\s*\((.*?)\)$/);
-    return {
-      institution: match ? match[1] : exp.institution || '',
-      role: match ? match[2] : '',
-      fromYear: exp.fromYear || '',
-      toYear: exp.toYear || '',
-    };
-  });
+  const parsedExp = (c.experience || []).map((exp) => ({
+    institution: exp.institution || '',
+    role: exp.role || '',
+    fromYear: exp.fromYear || '',
+    toYear: exp.toYear || '',
+  }));
 
   const parseDob = (dobVal) => {
     if (!dobVal) return '';

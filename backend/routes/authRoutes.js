@@ -21,7 +21,7 @@ export default function createAuthRoutes(prisma) {
 
   router.post('/login', loginLimiter, asyncHandler(async (req, res) => {
     const { email, password } = req.body;
-    if (!email || !password) {
+    if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) {
       throw new AppError('Email and password are required', 400);
     }
 
@@ -82,7 +82,7 @@ export default function createAuthRoutes(prisma) {
     }
 
     const { oldPassword, newPassword } = req.body;
-    if (!oldPassword || !newPassword) {
+    if (typeof oldPassword !== 'string' || typeof newPassword !== 'string' || !oldPassword || !newPassword) {
       throw new AppError('Both old and new passwords are required', 400);
     }
 
@@ -98,8 +98,8 @@ export default function createAuthRoutes(prisma) {
         throw new AppError('Incorrect current password', 400);
       }
 
-      if (newPassword.length < 6) {
-        throw new AppError('New password must be at least 6 characters', 400);
+      if (newPassword.length < 8 || newPassword.length > 128) {
+        throw new AppError('New password must be 8-128 characters', 400);
       }
 
       const hashed = await hashPassword(newPassword);

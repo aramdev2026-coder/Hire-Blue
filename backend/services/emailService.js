@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import env from '../config/env.js';
 import logger from '../utils/logger.js';
 import fs from 'fs';
 import path from 'path';
@@ -31,23 +32,40 @@ const transporter = nodemailer.createTransport({
   },
 });
 
+const isConsoleEmailMode = () => env.EMAIL_MODE !== 'smtp';
+
 let smtpHealthy = false;
 let smtpError = null;
 
-// Verify transporter connection on startup
-transporter.verify((error, success) => {
-  if (error) {
-    logger.error(`❌ Email transporter error: ${error.message || error}`);
-    smtpHealthy = false;
-    smtpError = error.message || String(error);
-  } else {
-    logger.info('📧 Email server is ready to send messages');
-    smtpHealthy = true;
-    smtpError = null;
-  }
-});
+if (isConsoleEmailMode()) {
+  smtpHealthy = true;
+  smtpError = null;
+  logger.info('📧 Email service running in console mode (external emails disabled in dev)');
+} else {
+  // Verify transporter connection on startup
+  transporter.verify((error, success) => {
+    if (error) {
+      logger.error(`❌ Email transporter error: ${error.message || error}`);
+      smtpHealthy = false;
+      smtpError = error.message || String(error);
+    } else {
+      logger.info('📧 Email server is ready to send messages');
+      smtpHealthy = true;
+      smtpError = null;
+    }
+  });
+}
 
-export const getSmtpStatus = () => ({ healthy: smtpHealthy, error: smtpError });
+export const getSmtpStatus = () => ({ healthy: smtpHealthy, error: smtpError, mode: env.EMAIL_MODE });
+
+async function deliverMail(mailer, mailOptions, devSummary) {
+  if (isConsoleEmailMode()) {
+    logger.info(`📧 [CONSOLE EMAIL] To: ${mailOptions.to} | Subject: ${mailOptions.subject}${devSummary ? ` | ${devSummary}` : ''}`);
+    return false;
+  }
+  await mailer.sendMail(mailOptions);
+  return true;
+}
 
 export const sendOTPEmail = async (email, otp) => {
   const htmlContent = loadEmailTemplate('otp.html', {
@@ -55,13 +73,17 @@ export const sendOTPEmail = async (email, otp) => {
     YEAR: new Date().getFullYear().toString()
   });
 
-  await transporter.sendMail({
-    from: `"AramFTC" <${process.env.EMAIL_USER}>`,
-    to: email,
-    subject: 'Your OTP for AramFTC Login',
-    text: `Dear User,\n\nUse the following One-Time Password (OTP) to log in to your Candidate Portal: ${otp}.\n\nThis code is valid for 10 minutes.\n\nBest regards,\nAram Fintech Concept`,
-    html: htmlContent,
-  });
+  await deliverMail(
+    transporter,
+    {
+      from: `"AramFTC" <${process.env.EMAIL_USER}>`,
+      to: email,
+      subject: 'Your OTP for AramFTC Login',
+      text: `Dear User,\n\nUse the following One-Time Password (OTP) to log in to your Candidate Portal: ${otp}.\n\nThis code is valid for 10 minutes.\n\nBest regards,\nAram Fintech Concept`,
+      html: htmlContent,
+    },
+    `OTP: ${otp}`,
+  );
 };
 
 // ─── Greeting / Welcome Transporter (Gmail) ───────────────────────────
@@ -82,14 +104,14 @@ export const sendWelcomeCandidateEmail = async (email, name) => {
       YEAR: new Date().getFullYear().toString()
     });
 
-    await greetingTransporter.sendMail({
+    const sent = await deliverMail(greetingTransporter, {
       from: `"AramFTC Welcome Service" <${fromUser}>`,
       to: email,
       subject: 'Welcome to Aram Fintech Concept!',
       text: `Dear ${name || 'Candidate'},\n\nWelcome to Aram Fintech Concept!\n\nThank you for trusting us. We are committed to guiding you, assisting you, and helping you build a successful career and a secure life.\n\nHere are the core features of Aram services available to support you:\n• Job Search: Match with verified blue-collar and professional employers.\n• Home Loans: Get pre-approved easily with competitive interest rates.\n• Vehicle Financing: Get flexible 2/4-wheeler loan options.\n• Insurance: Protect your family, health, and assets with tailored plans.\n• Investments: Grow your savings securely with personalized strategies.\n\n"Let's build a bright future for the candidates"\n\nBest regards,\nAram Fintech Concept Team`,
       html: htmlContent,
     });
-    logger.info(`📧 Welcome candidate email sent to ${email}`);
+    if (sent) logger.info(`📧 Welcome candidate email sent to ${email}`);
   } catch (err) {
     logger.error(`❌ Failed to send welcome candidate email to ${email}: ${err.message}`);
   }
@@ -104,14 +126,14 @@ export const sendWelcomeEmployerEmail = async (email, name) => {
       YEAR: new Date().getFullYear().toString()
     });
 
-    await greetingTransporter.sendMail({
+    const sent = await deliverMail(greetingTransporter, {
       from: `"AramFTC Corporate Services" <${fromUser}>`,
       to: email,
       subject: 'Welcome to the Aram Corporate Network!',
       text: `Dear ${name || 'Employer'},\n\nWelcome to Aram Fintech Concept!\n\nThank you for choosing us as your recruitment partner. We highly appreciate your trust and look forward to working closely with your organization.\n\nWe are dedicated to helping you grow your business. Together, we will work to build a stronger workforce by matching you with qualified, pre-verified candidates to fulfill your staffing demands efficiently.\n\nLog in to your Employer Dashboard anytime to manage your hiring requirements, view matched candidates, and download profiles.\n\nBest regards,\nAram Fintech Concept Team`,
       html: htmlContent,
     });
-    logger.info(`📧 Welcome employer email sent to ${email}`);
+    if (sent) logger.info(`📧 Welcome employer email sent to ${email}`);
   } catch (err) {
     logger.error(`❌ Failed to send welcome employer email to ${email}: ${err.message}`);
   }
@@ -126,20 +148,25 @@ export const sendBirthdayEmail = async (email, name) => {
       YEAR: new Date().getFullYear().toString()
     });
 
-    await greetingTransporter.sendMail({
+    const sent = await deliverMail(greetingTransporter, {
       from: `"AramFTC Greeting Service" <${fromUser}>`,
       to: email,
       subject: 'Happy Birthday from Aram Fintech Concept! 🎉',
       text: `Dear ${name || 'Candidate'},\n\nWishing you a very happy birthday and a wonderful, successful year ahead! We are incredibly glad to have you in the Aram family.\n\nBest regards,\nAram Fintech Concept Team`,
       html: htmlContent,
     });
-    logger.info(`📧 Birthday email sent to ${email}`);
+    if (sent) logger.info(`📧 Birthday email sent to ${email}`);
   } catch (err) {
     logger.error(`❌ Failed to send birthday email to ${email}: ${err.message}`);
   }
 };
 
 export const startBirthdayScheduler = (prisma) => {
+  if (isConsoleEmailMode()) {
+    logger.info('🎂 Birthday Scheduler: Skipped in console email mode');
+    return;
+  }
+
   const logFilePath = path.join(process.cwd(), 'birthday_sent_log.json');
 
   // Helper to read log

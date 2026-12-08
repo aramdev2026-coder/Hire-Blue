@@ -1,29 +1,36 @@
 import express from 'express';
-import { authenticateAdmin, requireRole } from '../middleware/auth.js';
+import { sendRouteError } from '../utils/httpErrors.js';
+import { authenticateAdmin, requireActiveAdmin, requireRole } from '../middleware/auth.js';
 import { serializeCandidateForSubAdmin } from '../utils/serializers.js';
 import { updateCandidateStatus, SUB_ADMIN_FORBIDDEN } from '../services/candidateService.js';
 import { createFullCandidate } from '../services/createCandidate.js';
-import { validateCandidateInput, normalizePhone, sanitizeString } from '../utils/validation.js';
+import {
+  validateCandidateInput, normalizePhone, sanitizeString, buildExperienceRows, buildCourseRows,
+  CANDIDATE_STATUSES, requireOneOf, optionalString, parseIntInRange, parseOptionalDate,
+} from '../utils/validation.js';
 
 export default function createSubAdminRoutes(prisma) {
   const router = express.Router();
-  router.use(authenticateAdmin, requireRole(['SUB_ADMIN']));
+  router.use(authenticateAdmin, requireActiveAdmin(prisma), requireRole(['SUB_ADMIN']));
 
   router.get('/candidates', async (req, res) => {
     try {
       const { status, search, minAge, maxAge } = req.query;
+      for (const [key, value] of Object.entries({ status, search, minAge, maxAge })) {
+        optionalString(value, key, 200);
+      }
       const filters = { assignedToId: req.admin.id };
 
       if (status) {
-        filters.status = status;
+        filters.status = requireOneOf(status, CANDIDATE_STATUSES, 'status filter');
       } else {
         filters.status = { not: 'PENDING_WIZARD' };
       }
 
       if (minAge || maxAge) {
         const today = new Date();
-        const minVal = parseInt(minAge, 10) || 18;
-        const maxVal = parseInt(maxAge, 10) || 99;
+        const minVal = parseIntInRange(minAge, { min: 14, max: 100, fallback: 18, label: 'minAge' });
+        const maxVal = parseIntInRange(maxAge, { min: 14, max: 100, fallback: 99, label: 'maxAge' });
         const maxDob = new Date(today.getFullYear() - minVal, today.getMonth(), today.getDate());
         const minDob = new Date(today.getFullYear() - maxVal - 1, today.getMonth(), today.getDate() + 1);
         filters.dob = { gte: minDob, lte: maxDob };
@@ -61,8 +68,7 @@ export default function createSubAdminRoutes(prisma) {
         statusCounts,
       });
     } catch (err) {
-      console.error('Sub-admin fetch candidates:', err.message);
-      res.status(500).json({ error: 'Failed to fetch candidates' });
+      sendRouteError(res, err, 'Failed to fetch candidates', 'Sub-admin fetch candidates:');
     }
   });
 
@@ -109,8 +115,7 @@ export default function createSubAdminRoutes(prisma) {
 
       res.status(201).json({ success: true, candidate: serializeCandidateForSubAdmin(candidate) });
     } catch (err) {
-      console.error('Sub-admin create candidate:', err.message);
-      res.status(500).json({ error: 'Failed to create candidate' });
+      sendRouteError(res, err, 'Failed to create candidate', 'Sub-admin create candidate:');
     }
   });
 
@@ -138,9 +143,7 @@ export default function createSubAdminRoutes(prisma) {
 
       res.json({ success: true, candidate: serializeCandidateForSubAdmin(updated) });
     } catch (err) {
-      const code = err.statusCode || 500;
-      if (code >= 500) console.error('Sub-admin status update:', err.message);
-      res.status(code).json({ error: err.message || 'Failed to update status' });
+      sendRouteError(res, err, 'Failed to update status', 'Sub-admin status update:');
     }
   });
 
@@ -150,7 +153,7 @@ export default function createSubAdminRoutes(prisma) {
 
     const { note, callbackScheduledFor } = req.body;
 
-    if (!note?.trim()) {
+    if (typeof note !== 'string' || !note.trim()) {
       return res.status(400).json({ error: 'note is required' });
     }
 
@@ -172,15 +175,14 @@ export default function createSubAdminRoutes(prisma) {
           candidateId,
           authorId: req.admin.id,
           note: sanitizeString(note.trim(), 2000),
-          callbackAt: callbackScheduledFor ? new Date(callbackScheduledFor) : null,
+          callbackAt: parseOptionalDate(callbackScheduledFor, 'callback date'),
         },
         include: { author: { select: { id: true, name: true } } },
       });
 
       res.status(201).json({ success: true, log: serializeCandidateForSubAdmin(log) });
     } catch (err) {
-      console.error('Sub-admin add note:', err.message);
-      res.status(500).json({ error: 'Failed to add note' });
+      sendRouteError(res, err, 'Failed to add note', 'Sub-admin add note:');
     }
   });
 
@@ -204,8 +206,7 @@ export default function createSubAdminRoutes(prisma) {
 
       res.json({ success: true, logs: logs.map(serializeCandidateForSubAdmin) });
     } catch (err) {
-      console.error('Sub-admin fetch notes:', err.message);
-      res.status(500).json({ error: 'Failed to fetch notes' });
+      sendRouteError(res, err, 'Failed to fetch notes', 'Sub-admin fetch notes:');
     }
   });
 
@@ -229,8 +230,7 @@ export default function createSubAdminRoutes(prisma) {
 
       res.json({ success: true, stats: { addedThisWeek, verified, placed } });
     } catch (err) {
-      console.error('Sub-admin stats:', err.message);
-      res.status(500).json({ error: 'Failed to fetch stats' });
+      sendRouteError(res, err, 'Failed to fetch stats', 'Sub-admin stats:');
     }
   });
 
@@ -291,33 +291,13 @@ export default function createSubAdminRoutes(prisma) {
         await tx.candidateExperience.deleteMany({ where: { candidateId } });
 
         // Re-create new associated rows
-        if (body.education?.length) {
-          await tx.candidateEducation.createMany({
-            data: body.education.map((item) => ({
-              candidateId,
-              institution: item.institution || '',
-              course: item.course || '',
-            })),
-          });
-        }
-        if (body.technical?.length) {
-          await tx.candidateTechnical.createMany({
-            data: body.technical.map((item) => ({
-              candidateId,
-              institution: item.institution || '',
-              course: item.course || '',
-            })),
-          });
-        }
-        if (body.experience?.length) {
-          await tx.candidateExperience.createMany({
-            data: body.experience.map((item) => ({
-              candidateId,
-              institution: item.institution || '',
-              fromYear: String(item.fromYear || ''),
-              toYear: String(item.toYear || ''),
-            })),
-          });
+        const educationRows = buildCourseRows(candidateId, body.education);
+        if (educationRows.length) await tx.candidateEducation.createMany({ data: educationRows });
+        const technicalRows = buildCourseRows(candidateId, body.technical);
+        if (technicalRows.length) await tx.candidateTechnical.createMany({ data: technicalRows });
+        const experienceRows = buildExperienceRows(candidateId, body.experience);
+        if (experienceRows.length) {
+          await tx.candidateExperience.createMany({ data: experienceRows });
         }
 
         return tx.candidate.update({
@@ -326,9 +306,9 @@ export default function createSubAdminRoutes(prisma) {
             fullName: sanitizeString(body.fullName, 100),
             phoneNumber1: body.phoneNumber1,
             phoneNumber2: body.phoneNumber2,
-            dob: body.dob ? new Date(body.dob) : null,
-            sex: body.sex,
-            maritalStatus: body.maritalStatus,
+            dob: parseOptionalDate(body.dob, 'date of birth', { birthDate: true }),
+            sex: sanitizeString(body.sex, 20),
+            maritalStatus: sanitizeString(body.maritalStatus, 20),
             familyPhonePrimary: body.familyPhonePrimary,
             familyPhoneBackup: body.familyPhoneBackup,
             emailId: body.emailId,
@@ -361,8 +341,7 @@ export default function createSubAdminRoutes(prisma) {
 
       res.json({ success: true, candidate: serializeCandidateForSubAdmin(updated) });
     } catch (err) {
-      console.error('Sub-admin edit candidate:', err.message);
-      res.status(500).json({ error: 'Failed to update candidate' });
+      sendRouteError(res, err, 'Failed to update candidate', 'Sub-admin edit candidate:');
     }
   });
 

@@ -71,6 +71,10 @@ export default function EmployerDashboard({ backendUrl, employerId, companyName,
   const [settingsEmail, setSettingsEmail] = useState('');
   const [settingsPassword, setSettingsPassword] = useState('');
   const [settingsConfirmPassword, setSettingsConfirmPassword] = useState('');
+  // Current password is required by the server to change email or password
+  const [emailCurrentPassword, setEmailCurrentPassword] = useState('');
+  const [passwordCurrentPassword, setPasswordCurrentPassword] = useState('');
+  const [currentPasswordError, setCurrentPasswordError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
@@ -142,7 +146,7 @@ export default function EmployerDashboard({ backendUrl, employerId, companyName,
   const fetchSettingsProfile = async () => {
     setEmailError('');
     setEmailSuccess('');
-    setPasswordError('');
+    setCurrentPasswordError('');
     setPasswordSuccess('');
     try {
       const data = await fetchEmployerProfile();
@@ -163,11 +167,16 @@ export default function EmployerDashboard({ backendUrl, employerId, companyName,
       setEmailError('Email is required.');
       return;
     }
+    if (!emailCurrentPassword) {
+      setEmailError('Enter your current password to change the email.');
+      return;
+    }
 
     setIsSavingEmail(true);
     try {
-      await saveEmployerProfile({ email: settingsEmail.trim() });
+      await saveEmployerProfile({ email: settingsEmail.trim(), currentPassword: emailCurrentPassword });
       setEmailSuccess('Email address updated successfully.');
+      setEmailCurrentPassword('');
     } catch (err) {
       setEmailError(err.message || 'Failed to update email.');
     } finally {
@@ -180,14 +189,20 @@ export default function EmployerDashboard({ backendUrl, employerId, companyName,
     setNewPasswordError('');
     setConfirmPasswordError('');
     setPasswordSuccess('');
+    setCurrentPasswordError('');
 
     let hasErr = false;
+
+    if (!passwordCurrentPassword) {
+      setCurrentPasswordError('Current password is required.');
+      hasErr = true;
+    }
 
     if (!settingsPassword.trim()) {
       setNewPasswordError('New password is required.');
       hasErr = true;
-    } else if (settingsPassword.length < 6) {
-      setNewPasswordError('Password must be at least 6 characters.');
+    } else if (settingsPassword.trim().length < 8) {
+      setNewPasswordError('Password must be at least 8 characters.');
       hasErr = true;
     }
 
@@ -203,14 +218,19 @@ export default function EmployerDashboard({ backendUrl, employerId, companyName,
 
     setIsSavingPassword(true);
     try {
-      await saveEmployerProfile({ password: settingsPassword.trim() });
+      await saveEmployerProfile({ password: settingsPassword.trim(), currentPassword: passwordCurrentPassword });
       setPasswordSuccess('Password changed successfully.');
       setSettingsPassword('');
       setSettingsConfirmPassword('');
+      setPasswordCurrentPassword('');
       setNewPasswordError('');
       setConfirmPasswordError('');
     } catch (err) {
-      setNewPasswordError(err.message || 'Failed to change password.');
+      if (/current password/i.test(err.message || '')) {
+        setCurrentPasswordError(err.message);
+      } else {
+        setNewPasswordError(err.message || 'Failed to change password.');
+      }
     } finally {
       setIsSavingPassword(false);
     }
@@ -1598,7 +1618,7 @@ export default function EmployerDashboard({ backendUrl, employerId, companyName,
                               <div key={c.id} className="cand-card">
                                 <div>
                                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                    <span style={{ fontWeight: '800', fontSize: '0.9rem', color: '#0f172a' }}>{c.fullName || 'Talent Profile'}</span>
+                                    <span style={{ fontWeight: '800', fontSize: '0.9rem', color: '#0f172a' }}>Talent Profile</span>
                                     <span className="emp-mono-text" style={{ fontSize: '0.7rem', padding: '2px 6px', background: '#f1f5f9', borderRadius: '4px', fontWeight: '700', color: '#475569' }}>
                                       {c.candidateIdNumber}
                                     </span>
@@ -1679,6 +1699,22 @@ export default function EmployerDashboard({ backendUrl, employerId, companyName,
                           }}
                           placeholder="hr@company.com"
                         />
+                      </div>
+
+                      <div className="emp-field">
+                        <label className="emp-field-label" htmlFor="emp-email-current-password">Current Password</label>
+                        <input
+                          id="emp-email-current-password"
+                          type="password"
+                          autoComplete="current-password"
+                          className={`emp-input${emailError ? ' input-error' : ''}`}
+                          value={emailCurrentPassword}
+                          onChange={(e) => {
+                            setEmailCurrentPassword(e.target.value);
+                            if (emailError) setEmailError('');
+                          }}
+                          placeholder="Confirm with your current password"
+                        />
                         {emailError && (
                           <p style={{ color: '#ef4444', fontSize: '0.78rem', marginTop: '6px', fontWeight: '500' }}>
                             {emailError}
@@ -1712,7 +1748,28 @@ export default function EmployerDashboard({ backendUrl, employerId, companyName,
                   <div className="emp-card-body">
                     <form onSubmit={handleSavePassword} className="emp-form-stack" noValidate>
                       {passwordSuccess && <div className="alert-box success" style={{ padding: '10px 14px', borderRadius: '8px', fontSize: '0.8rem' }}>✅ {passwordSuccess}</div>}
-                      
+
+                      <div className="emp-field">
+                        <label className="emp-field-label" htmlFor="emp-pwd-current-password">Current Password</label>
+                        <input
+                          id="emp-pwd-current-password"
+                          type="password"
+                          autoComplete="current-password"
+                          className={`emp-input${currentPasswordError ? ' input-error' : ''}`}
+                          value={passwordCurrentPassword}
+                          onChange={(e) => {
+                            setPasswordCurrentPassword(e.target.value);
+                            if (currentPasswordError) setCurrentPasswordError('');
+                          }}
+                          placeholder="Enter current password"
+                        />
+                        {currentPasswordError && (
+                          <p style={{ color: '#ef4444', fontSize: '0.78rem', marginTop: '6px', fontWeight: '500' }}>
+                            {currentPasswordError}
+                          </p>
+                        )}
+                      </div>
+
                       <div className="emp-field">
                         <label className="emp-field-label">New Password</label>
                         <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>

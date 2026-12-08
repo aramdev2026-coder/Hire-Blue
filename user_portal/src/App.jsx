@@ -23,6 +23,11 @@ function isTokenExpired(token) {
   }
 }
 
+// A profile still being drafted shows the wizard; any status an admin has moved it to shows the dashboard.
+function isProfileSubmitted(status) {
+  return Boolean(status) && status !== 'PENDING_WIZARD' && status !== 'NEW';
+}
+
 export default function App() {
   const [portalMode, setPortalMode] = useState('CANDIDATE');
   const [candToken, setCandToken] = useState(() => localStorage.getItem('candidate_token') || null);
@@ -56,7 +61,7 @@ export default function App() {
       .then((data) => {
         if (data?.candidate) setProfile(data.candidate);
         const status = data?.candidate?.status || localStorage.getItem('candidate_status');
-        setCandView(status === 'PENDING_ADMIN_CALL' ? 'DASHBOARD' : 'WIZARD');
+        setCandView(isProfileSubmitted(status) ? 'DASHBOARD' : 'WIZARD');
       })
       .catch((err) => {
         if (err.message?.includes('expired') || err.message?.includes('session')) {
@@ -76,7 +81,7 @@ export default function App() {
     setCandId(id);
     setPhone(phoneNumber);
     setProfile(profileData);
-    setCandView(status === 'PENDING_ADMIN_CALL' ? 'DASHBOARD' : 'WIZARD');
+    setCandView(isProfileSubmitted(status) ? 'DASHBOARD' : 'WIZARD');
   };
 
   const handleCandFinalized = (finalData) => {

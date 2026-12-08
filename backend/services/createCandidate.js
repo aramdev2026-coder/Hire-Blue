@@ -1,4 +1,5 @@
 import { sendWelcomeCandidateEmail } from './emailService.js';
+import { buildExperienceRows, buildCourseRows, parseOptionalDate, sanitizeString } from '../utils/validation.js';
 
 export async function createFullCandidate(prisma, data, meta) {
   const {
@@ -17,9 +18,9 @@ export async function createFullCandidate(prisma, data, meta) {
         fullName,
         phoneNumber1,
         phoneNumber2,
-        dob: dob ? new Date(dob) : null,
-        sex,
-        maritalStatus,
+        dob: parseOptionalDate(dob, 'date of birth', { birthDate: true }),
+        sex: sanitizeString(sex, 20),
+        maritalStatus: sanitizeString(maritalStatus, 20),
         familyPhonePrimary,
         familyPhoneBackup,
         emailId,
@@ -41,33 +42,13 @@ export async function createFullCandidate(prisma, data, meta) {
       },
     });
 
-    if (education.length) {
-      await tx.candidateEducation.createMany({
-        data: education.map((item) => ({
-          candidateId: created.id,
-          institution: item.institution || '',
-          course: item.course || '',
-        })),
-      });
-    }
-    if (technical.length) {
-      await tx.candidateTechnical.createMany({
-        data: technical.map((item) => ({
-          candidateId: created.id,
-          institution: item.institution || '',
-          course: item.course || '',
-        })),
-      });
-    }
-    if (experience.length) {
-      await tx.candidateExperience.createMany({
-        data: experience.map((item) => ({
-          candidateId: created.id,
-          institution: item.institution || '',
-          fromYear: String(item.fromYear || ''),
-          toYear: String(item.toYear || ''),
-        })),
-      });
+    const educationRows = buildCourseRows(created.id, education);
+    if (educationRows.length) await tx.candidateEducation.createMany({ data: educationRows });
+    const technicalRows = buildCourseRows(created.id, technical);
+    if (technicalRows.length) await tx.candidateTechnical.createMany({ data: technicalRows });
+    const experienceRows = buildExperienceRows(created.id, experience);
+    if (experienceRows.length) {
+      await tx.candidateExperience.createMany({ data: experienceRows });
     }
 
     await tx.statusHistory.create({

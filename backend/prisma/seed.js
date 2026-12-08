@@ -6,6 +6,7 @@
 // Run with: npm run seed   (or: npx prisma db seed)
 // ─────────────────────────────────────────────────────────────
 
+import 'dotenv/config';
 import pkg from '@prisma/client';
 import bcrypt from 'bcryptjs';
 import {
@@ -18,6 +19,29 @@ import {
   FEMALE_NAME_PATTERNS,
   TEST_PASSWORD,
 } from './seedDummyData.js';
+
+// ─── Safety guard ────────────────────────────────────────────
+// This script DELETES every candidate (and their logs/history) and creates
+// accounts with publicly known passwords. It must never touch a real database.
+function describeDatabaseHost() {
+  try {
+    return new URL(process.env.DATABASE_URL).hostname;
+  } catch {
+    return '(unknown)';
+  }
+}
+
+if (process.env.NODE_ENV === 'production') {
+  console.error('❌ Refusing to seed: NODE_ENV=production. The seed wipes all candidates and creates test logins.');
+  process.exit(1);
+}
+if (process.env.ALLOW_DESTRUCTIVE_SEED !== 'true') {
+  console.error('❌ Refusing to seed without explicit opt-in.');
+  console.error(`   Target database host: ${describeDatabaseHost()}`);
+  console.error('   This DELETES ALL CANDIDATES and creates admin/employer accounts with known passwords.');
+  console.error('   If this is a disposable local/dev database, re-run with ALLOW_DESTRUCTIVE_SEED=true.');
+  process.exit(1);
+}
 
 const { PrismaClient } = pkg;
 const prisma = new PrismaClient();

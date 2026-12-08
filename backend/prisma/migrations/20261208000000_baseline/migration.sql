@@ -1,3 +1,7 @@
+-- Baseline generated from prisma/schema.prisma (replaces the outdated 20260628165257_init_schema).
+-- On a database that already has these tables (created via `prisma db push`), do NOT run this SQL:
+-- mark it as applied instead:  npx prisma migrate resolve --applied 20261208000000_baseline
+
 -- CreateEnum
 CREATE TYPE "AdminRole" AS ENUM ('SUPER_ADMIN', 'ADMIN', 'SUB_ADMIN');
 
@@ -29,11 +33,12 @@ CREATE TABLE "Admin" (
 
 -- CreateTable
 CREATE TABLE "Candidate" (
-    "id" TEXT NOT NULL,
+    "id" SERIAL NOT NULL,
     "phoneNumber1" TEXT NOT NULL,
     "phoneNumber2" TEXT,
     "fullName" TEXT,
     "dob" TIMESTAMP(3),
+    "lastBirthdayWishYear" INTEGER,
     "sex" TEXT,
     "maritalStatus" TEXT,
     "familyPhonePrimary" TEXT,
@@ -64,7 +69,7 @@ CREATE TABLE "Candidate" (
 -- CreateTable
 CREATE TABLE "CandidateEducation" (
     "id" TEXT NOT NULL,
-    "candidateId" TEXT NOT NULL,
+    "candidateId" INTEGER NOT NULL,
     "institution" TEXT NOT NULL,
     "course" TEXT NOT NULL,
 
@@ -74,7 +79,7 @@ CREATE TABLE "CandidateEducation" (
 -- CreateTable
 CREATE TABLE "CandidateTechnical" (
     "id" TEXT NOT NULL,
-    "candidateId" TEXT NOT NULL,
+    "candidateId" INTEGER NOT NULL,
     "institution" TEXT NOT NULL,
     "course" TEXT NOT NULL,
 
@@ -84,8 +89,9 @@ CREATE TABLE "CandidateTechnical" (
 -- CreateTable
 CREATE TABLE "CandidateExperience" (
     "id" TEXT NOT NULL,
-    "candidateId" TEXT NOT NULL,
+    "candidateId" INTEGER NOT NULL,
     "institution" TEXT NOT NULL,
+    "role" TEXT,
     "fromYear" TEXT NOT NULL,
     "toYear" TEXT NOT NULL,
 
@@ -95,7 +101,7 @@ CREATE TABLE "CandidateExperience" (
 -- CreateTable
 CREATE TABLE "CommunicationLog" (
     "id" TEXT NOT NULL,
-    "candidateId" TEXT NOT NULL,
+    "candidateId" INTEGER NOT NULL,
     "authorId" TEXT NOT NULL,
     "note" TEXT NOT NULL,
     "callbackAt" TIMESTAMP(3),
@@ -107,7 +113,7 @@ CREATE TABLE "CommunicationLog" (
 -- CreateTable
 CREATE TABLE "StatusHistory" (
     "id" TEXT NOT NULL,
-    "candidateId" TEXT NOT NULL,
+    "candidateId" INTEGER NOT NULL,
     "fromStatus" "CandidateStatus",
     "toStatus" "CandidateStatus" NOT NULL,
     "changedById" TEXT NOT NULL,
@@ -119,7 +125,7 @@ CREATE TABLE "StatusHistory" (
 -- CreateTable
 CREATE TABLE "AssignmentLog" (
     "id" TEXT NOT NULL,
-    "candidateId" TEXT NOT NULL,
+    "candidateId" INTEGER NOT NULL,
     "assignedToId" TEXT NOT NULL,
     "assignedById" TEXT NOT NULL,
     "assignedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -153,10 +159,24 @@ CREATE TABLE "JobRequirement" (
     "educationLevel" TEXT NOT NULL,
     "expRequired" INTEGER NOT NULL DEFAULT 0,
     "vacanciesCount" INTEGER NOT NULL DEFAULT 1,
+    "minAge" INTEGER NOT NULL DEFAULT 18,
+    "maxAge" INTEGER NOT NULL DEFAULT 99,
     "isActive" BOOLEAN NOT NULL DEFAULT true,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "JobRequirement_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "OtpToken" (
+    "id" TEXT NOT NULL,
+    "email" TEXT NOT NULL,
+    "otp" TEXT NOT NULL,
+    "expiresAt" TIMESTAMP(3) NOT NULL,
+    "attempts" INTEGER NOT NULL DEFAULT 0,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "OtpToken_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateIndex
@@ -164,6 +184,9 @@ CREATE UNIQUE INDEX "Admin_email_key" ON "Admin"("email");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "Candidate_phoneNumber1_key" ON "Candidate"("phoneNumber1");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "Candidate_emailId_key" ON "Candidate"("emailId");
 
 -- CreateIndex
 CREATE INDEX "Candidate_assignedToId_idx" ON "Candidate"("assignedToId");
@@ -188,6 +211,9 @@ CREATE UNIQUE INDEX "Employer_email_key" ON "Employer"("email");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "Employer_phoneNumber_key" ON "Employer"("phoneNumber");
+
+-- CreateIndex
+CREATE INDEX "OtpToken_email_idx" ON "OtpToken"("email");
 
 -- AddForeignKey
 ALTER TABLE "Admin" ADD CONSTRAINT "Admin_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "Admin"("id") ON DELETE SET NULL ON UPDATE CASCADE;
@@ -236,3 +262,6 @@ ALTER TABLE "Employer" ADD CONSTRAINT "Employer_approvedById_fkey" FOREIGN KEY (
 
 -- AddForeignKey
 ALTER TABLE "JobRequirement" ADD CONSTRAINT "JobRequirement_employerId_fkey" FOREIGN KEY ("employerId") REFERENCES "Employer"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- Candidate IDs start at 1000 (see schema.prisma comment on Candidate.id)
+ALTER SEQUENCE "Candidate_id_seq" RESTART WITH 1000;

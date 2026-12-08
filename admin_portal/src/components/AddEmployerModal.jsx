@@ -17,6 +17,10 @@ export default function AddEmployerModal({ isOpen, onClose, onEmployerAdded }) {
       setError('Company Name, Phone Number, and Password are required.');
       return;
     }
+    if (form.password.trim().length < 8) {
+      setError('Password must be at least 8 characters.');
+      return;
+    }
 
     setLoading(true);
     try {

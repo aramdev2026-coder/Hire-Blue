@@ -57,7 +57,6 @@ export function sanitizeBody(req, res, next) {
 export function authenticateCandidate(req, res, next) {
   const header = req.headers.authorization;
   if (!header?.startsWith('Bearer ')) {
-    console.error('[AUTH] No bearer token found');
     return res.status(401).json({ error: 'Authentication required' });
   }
 
@@ -66,7 +65,6 @@ export function authenticateCandidate(req, res, next) {
     const payload = jwt.verify(token, SECRET);
 
     if (payload.role !== 'CANDIDATE') {
-      console.error('[AUTH] Token role is not CANDIDATE. Role:', payload.role);
       return res.status(403).json({ error: 'Invalid candidate token' });
     }
 
@@ -76,8 +74,7 @@ export function authenticateCandidate(req, res, next) {
       role: payload.role,
     };
     next();
-  } catch (err) {
-    console.error('[AUTH] JWT verification failed:', err.message, 'Secret used:', SECRET.substring(0, 5) + '...');
+  } catch {
     return res.status(401).json({ error: 'Invalid or expired token' });
   }
 }

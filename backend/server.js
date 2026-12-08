@@ -43,20 +43,27 @@ app.use(helmet({
 }));
 
 // CORS Configuration
-const defaultOrigins = [
+const productionOrigins = [
   'https://aramftc.com',
   'https://www.aramftc.com',
-  'https://aramadmin.netlify.app/',
+  'https://aramadmin.netlify.app',
   'https://aramftcadmin.netlify.app',
+];
+
+// Local dev servers are only allowed outside production
+const devOrigins = [
   'http://localhost:5173',
   'http://localhost:3000',
   'http://localhost:5174',
 ];
 
-let allowedOrigins = [...defaultOrigins];
+let allowedOrigins = env.NODE_ENV === 'production'
+  ? [...productionOrigins]
+  : [...productionOrigins, ...devOrigins];
 
 if (env.CORS_ORIGINS) {
-  const envOrigins = env.CORS_ORIGINS.split(',').map(o => o.trim()).filter(Boolean);
+  // Browsers send Origin without a trailing slash, so strip any from configured values
+  const envOrigins = env.CORS_ORIGINS.split(',').map(o => o.trim().replace(/\/+$/, '')).filter(Boolean);
   allowedOrigins = Array.from(new Set([...allowedOrigins, ...envOrigins]));
 }
 
@@ -71,7 +78,8 @@ app.use(cors({
       return callback(null, true);
     }
 
-    return callback(new Error(`Origin ${origin} not allowed by CORS`));
+    // 403 (not 500): a disallowed origin is a client problem, not a server failure
+    return callback(Object.assign(new Error('Origin not allowed by CORS'), { statusCode: 403, isOperational: true }));
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
@@ -114,9 +122,16 @@ app.use('/api/sub-admin', createSubAdminRoutes(prisma));
 app.use('/api/admin', createAdminRoutes(prisma));
 app.use('/api/super-admin', createSuperAdminRoutes(prisma));
 
-app.use('/api/auth', createCandidateRoutes(prisma)); // Handles /send-otp and /verify-otp
-app.use('/api/candidate', createCandidateRoutes(prisma)); // Handles /save-wizard-step, /finalize, /profile
+// One router instance for both prefixes, so its OTP/auth rate limiters are shared
+// (two instances would give each IP double the OTP budget).
+// /api/auth -> /send-otp, /verify-otp, /resend-otp ; /api/candidate -> /save-wizard-step, /finalize, /profile
+app.use(['/api/auth', '/api/candidate'], createCandidateRoutes(prisma));
 app.use('/api/employer', createEmployerRoutes(prisma));
+
+// Unknown routes get a JSON 404 instead of Express's default HTML page
+app.use((req, res) => {
+  res.status(404).json({ success: false, status: 'fail', error: 'Not found' });
+});
 
 // ============================================================================
 // ❌ GLOBAL ERROR HANDLER
